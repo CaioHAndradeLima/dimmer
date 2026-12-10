@@ -53,7 +53,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalDependencies>Comctl32.lib;dxva2.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>Comctl32.lib;Gdi32.lib;dxva2.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
@@ -83,6 +83,7 @@
     <ClCompile Include="Monitor.cpp" />
     <ClCompile Include="Overlay.cpp" />
     <ClCompile Include="TrayMenu.cpp" />
+    <ClCompile Include="SettingsWindow.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Util.h" />
@@ -91,6 +92,8 @@
     <ClInclude Include="Overlay.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="TrayMenu.h" />
+    <ClInclude Include="SettingsWindow.h" />
+    <ClInclude Include="VignetteMath.h" />
   </ItemGroup>
   <ItemGroup>
     <Image Include="dimmer.ico" />

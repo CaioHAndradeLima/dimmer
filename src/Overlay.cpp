@@ -34,6 +34,7 @@
 
 #include "Overlay.h"
 #include "Monitor.h"
+#include "VignetteMath.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -237,12 +238,14 @@ void Overlay::renderVignette(int x, int y, int width, int height, BYTE maxAlpha)
         return;
     }
 
-    const int shape = getMonitorShape(this->monitor);
-    const float clear = std::min(1.0f, std::max(0.0f, getMonitorClearRadius(this->monitor)));
-    const float gradient = std::min(1.0f, std::max(0.01f, getMonitorGradientWidth(this->monitor)));
-    const float falloff = std::min(8.0f, std::max(0.1f, getMonitorFalloff(this->monitor)));
+    auto clamp = [](float v, float lo, float hi) { return std::min(hi, std::max(lo, v)); };
+    const float clear = clamp(getMonitorClearRadius(this->monitor), 0.0f, 5.0f);
+    const float gradient = clamp(getMonitorGradientWidth(this->monitor), 0.01f, 5.0f);
+    const float falloff = clamp(getMonitorFalloff(this->monitor), 0.1f, 8.0f);
+    const float roundness = clamp(getMonitorRoundness(this->monitor), 0.0f, 1.0f);
+    const float stretch = clamp(getMonitorStretch(this->monitor), 0.0f, 1.0f);
 
-    VignetteKey key = { x, y, width, height, shape, maxAlpha, clear, gradient, falloff };
+    VignetteKey key = { x, y, width, height, maxAlpha, clear, gradient, falloff, roundness, stretch };
     if (key == this->lastVignette) {
         return; /* nothing changed, keep the current bitmap */
     }
@@ -263,62 +266,8 @@ void Overlay::renderVignette(int x, int y, int width, int height, BYTE maxAlpha)
     if (bitmap && bits) {
         HGDIOBJ oldBitmap = SelectObject(memDc, bitmap);
 
-        /* darkness curve lookup: t in [0, 1] across the gradient band -> alpha.
-        t^falloff: falloff < 1 gets dark quickly, falloff > 1 stays light longer. */
-        constexpr int LUT_SIZE = 2048;
-        std::vector<float> lut(LUT_SIZE);
-        for (int i = 0; i < LUT_SIZE; i++) {
-            float t = (float) i / (LUT_SIZE - 1);
-            lut[i] = maxAlpha * std::pow(t, falloff);
-        }
-
-        /* 4x4 ordered dither to hide 8-bit banding in the smooth gradient */
-        static const float bayer[4][4] = {
-            {  0,  8,  2, 10 },
-            { 12,  4, 14,  6 },
-            {  3, 11,  1,  9 },
-            { 15,  7, 13,  5 },
-        };
-
-        const float cx = width / 2.0f;
-        const float cy = height / 2.0f;
-        const float cornerDist = std::sqrt(cx * cx + cy * cy);
-        const float invGradient = 1.0f / gradient;
-
-        uint32_t* pixels = static_cast<uint32_t*>(bits);
-
-        for (int py = 0; py < height; py++) {
-            float dy = (py + 0.5f) - cy;
-            float dy2 = (shape == SHAPE_ELLIPSE)
-                ? (dy / cy) * (dy / cy) * 0.5f    /* normalized so corners are at 1.0 */
-                : (dy * dy) / (cornerDist * cornerDist);
-
-            uint32_t* row = pixels + (size_t) py * width;
-            for (int px = 0; px < width; px++) {
-                float dx = (px + 0.5f) - cx;
-                float dx2 = (shape == SHAPE_ELLIPSE)
-                    ? (dx / cx) * (dx / cx) * 0.5f
-                    : (dx * dx) / (cornerDist * cornerDist);
-
-                /* distance from center: 0 at center, 1 at the corners */
-                float d = std::sqrt(dx2 + dy2);
-                float t = (d - clear) * invGradient;
-
-                uint32_t alpha;
-                if (t <= 0.0f) {
-                    alpha = 0;
-                }
-                else {
-                    if (t > 1.0f) t = 1.0f;
-                    float a = lut[(int) (t * (LUT_SIZE - 1))];
-                    a += bayer[py & 3][px & 3] / 16.0f - 0.47f;
-                    alpha = (uint32_t) std::max(0.0f, std::min(255.0f, std::round(a)));
-                }
-
-                /* premultiplied BGRA; color is black so rgb stays 0 */
-                row[px] = alpha << 24;
-            }
-        }
+        VignetteParams params = { maxAlpha, clear, gradient, falloff, roundness, stretch };
+        renderVignetteAlpha(width, height, params, static_cast<uint32_t*>(bits));
 
         POINT dst = { x, y };
         SIZE size = { width, height };

@@ -68,8 +68,7 @@ namespace dimmer {
 
     /* overlay shapes */
     constexpr int SHAPE_FULL = 0;     /* classic: uniform dim over the whole screen */
-    constexpr int SHAPE_CIRCLE = 1;   /* round vignette: clear center, darker edges */
-    constexpr int SHAPE_ELLIPSE = 2;  /* like circle, but stretched to the screen's aspect ratio */
+    constexpr int SHAPE_ROUND = 1;    /* gradient: clear center, darker toward the edges */
 
     extern std::vector<Monitor> queryMonitors();
     extern float getMonitorOpacity(Monitor& monitor);
@@ -84,6 +83,11 @@ namespace dimmer {
     extern void setMonitorGradientWidth(Monitor& monitor, float width);
     extern float getMonitorFalloff(Monitor& monitor);
     extern void setMonitorFalloff(Monitor& monitor, float falloff);
+    extern float getMonitorRoundness(Monitor& monitor);
+    extern void setMonitorRoundness(Monitor& monitor, float roundness);
+    extern float getMonitorStretch(Monitor& monitor);
+    extern void setMonitorStretch(Monitor& monitor, float stretch);
+    extern void resetMonitorShapeOptions(Monitor& monitor);
     extern bool isMonitorEnabled(Monitor& monitor);
     extern void setMonitorEnabled(Monitor& monitor, bool enabled);
     extern bool isPollingEnabled();

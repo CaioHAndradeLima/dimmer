@@ -8,19 +8,27 @@ the app works by applying a semi-transparent overlay on top of all other running
 
 **dimmer** is also has very basic support for adjusting color temperature -- you can select 4000, 4500, 5000, 5500, or 6000 kelvin emulation. just like brightness, temperature can be changed on a per-monitor basis. 
 
-# round gradient (vignette) mode — added in this fork
+# round gradient mode (added in this fork)
 
-instead of dimming the whole screen evenly, each monitor can use a **round gradient**: the center stays clear and it gets darker toward the edges. open the tray menu → pick a monitor:
+instead of dimming the whole screen evenly, each monitor can use a **round gradient**: the center stays clear and it gets darker toward the edges. it is always centered and works well on ultrawide screens.
 
-| menu item | what it does |
+tray icon → pick a monitor →
+- **round gradient** turns the mode on or off quickly
+- **gradient settings (sliders)...** opens a window with live sliders:
+
+| slider | what it does |
 |---|---|
-| **shape** | `whole screen` (original behavior), `round gradient (circle)`, or `round gradient (fit screen)` (an ellipse stretched to the screen's aspect ratio) |
-| **brightness (darkest point)** | how dark the edges get. in round mode it can go fully black (`5%`), the center stays visible |
-| **clear center size** | radius of the untouched middle, as % of the distance from center to corner |
-| **gradient width** | how far the fade stretches. `10%` = hard edge, `100%` = very soft |
-| **how fast it gets dark** | the curve inside the fade: `very fast` darkens right away, `linear` is even, `very slow` stays light until near the edge |
+| **round gradient** (checkbox) | on = gradient, off = original whole-screen dim |
+| **darkness at the edges** | how dark the darkest part gets (can go fully black, the center stays visible) |
+| **clear center size** | size of the untouched middle. `100%` = reaches the top/bottom edge |
+| **gradient width** | how far the fade stretches. small = hard edge, large = very soft |
+| **how fast it gets dark** | the curve inside the fade. left = stays light longer, right = darkens quickly |
+| **roundness** | `100%` = circle/ellipse … `0%` = square/rectangle |
+| **stretch to screen** | `0%` = perfect circle, `100%` = stretched to the full screen width (good for ultrawide) |
 
-settings are saved per monitor in `%APPDATA%\dimmer\config.json`.
+changes apply while you drag and are saved per monitor in `%APPDATA%\dimmer\config.json`.
+
+to preview settings without windows: `c++ -std=c++17 -O2 -Isrc scripts/preview.cpp -o build/preview && build/preview out.pgm 3440 1440 0.9 0.5 1.0 1.0 1.0 0.5`
 
 # building
 

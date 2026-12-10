@@ -65,13 +65,13 @@ namespace dimmer {
 
             /* parameters of the last rendered vignette, so we only redraw when they change */
             struct VignetteKey {
-                int x, y, width, height, shape;
+                int x, y, width, height;
                 BYTE alpha;
-                float clear, gradient, falloff;
+                float clear, gradient, falloff, roundness, stretch;
                 bool operator==(const VignetteKey& o) const {
                     return x == o.x && y == o.y && width == o.width && height == o.height &&
-                        shape == o.shape && alpha == o.alpha && clear == o.clear &&
-                        gradient == o.gradient && falloff == o.falloff;
+                        alpha == o.alpha && clear == o.clear && gradient == o.gradient &&
+                        falloff == o.falloff && roundness == o.roundness && stretch == o.stretch;
                 }
             } lastVignette;
     };

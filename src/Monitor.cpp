@@ -43,9 +43,12 @@ using namespace nlohmann;
 constexpr float DEFAULT_OPACITY = 0.3f;
 constexpr int DEFAULT_TEMPERATURE = -1;
 constexpr int DEFAULT_SHAPE = SHAPE_FULL;
-constexpr float DEFAULT_CLEAR_RADIUS = 0.3f;   /* fraction of center-to-corner distance left undimmed */
-constexpr float DEFAULT_GRADIENT_WIDTH = 0.6f; /* fraction of center-to-corner distance the fade spans */
+/* sizes below are relative to half the screen height (1.0 = touches top/bottom edge) */
+constexpr float DEFAULT_CLEAR_RADIUS = 0.5f;   /* size of the undimmed center */
+constexpr float DEFAULT_GRADIENT_WIDTH = 1.0f; /* how far the fade stretches beyond the clear center */
 constexpr float DEFAULT_FALLOFF = 1.0f;        /* curve exponent: <1 darkens fast, >1 darkens slowly */
+constexpr float DEFAULT_ROUNDNESS = 1.0f;      /* 1 = circle/ellipse, 0 = square/rectangle */
+constexpr float DEFAULT_STRETCH = 0.5f;        /* 0 = true circle, 1 = stretched to the screen's aspect ratio */
 
 struct MonitorOptions {
     float opacity;
@@ -55,6 +58,8 @@ struct MonitorOptions {
     float clearRadius;
     float gradientWidth;
     float falloff;
+    float roundness;
+    float stretch;
 
     MonitorOptions() {
         this->opacity = DEFAULT_OPACITY;
@@ -64,6 +69,8 @@ struct MonitorOptions {
         this->clearRadius = DEFAULT_CLEAR_RADIUS;
         this->gradientWidth = DEFAULT_GRADIENT_WIDTH;
         this->falloff = DEFAULT_FALLOFF;
+        this->roundness = DEFAULT_ROUNDNESS;
+        this->stretch = DEFAULT_STRETCH;
     }
 };
 
@@ -157,6 +164,34 @@ namespace dimmer {
         saveConfig();
     }
 
+    float getMonitorRoundness(Monitor& monitor) {
+        return options(monitor).roundness;
+    }
+
+    void setMonitorRoundness(Monitor& monitor, float roundness) {
+        options(monitor).roundness = roundness;
+        saveConfig();
+    }
+
+    float getMonitorStretch(Monitor& monitor) {
+        return options(monitor).stretch;
+    }
+
+    void setMonitorStretch(Monitor& monitor, float stretch) {
+        options(monitor).stretch = stretch;
+        saveConfig();
+    }
+
+    void resetMonitorShapeOptions(Monitor& monitor) {
+        auto& o = options(monitor);
+        o.clearRadius = DEFAULT_CLEAR_RADIUS;
+        o.gradientWidth = DEFAULT_GRADIENT_WIDTH;
+        o.falloff = DEFAULT_FALLOFF;
+        o.roundness = DEFAULT_ROUNDNESS;
+        o.stretch = DEFAULT_STRETCH;
+        saveConfig();
+    }
+
     bool isPollingEnabled() {
         return pollingEnabled;
     }
@@ -203,6 +238,8 @@ namespace dimmer {
                     options->clearRadius = value.value<float>("clearRadius", DEFAULT_CLEAR_RADIUS);
                     options->gradientWidth = value.value<float>("gradientWidth", DEFAULT_GRADIENT_WIDTH);
                     options->falloff = value.value<float>("falloff", DEFAULT_FALLOFF);
+                    options->roundness = value.value<float>("roundness", DEFAULT_ROUNDNESS);
+                    options->stretch = value.value<float>("stretch", DEFAULT_STRETCH);
                     monitorOptions[key] = options;
                 }
             }
@@ -231,7 +268,9 @@ namespace dimmer {
                 { "shape", getMonitorShape(monitor) },
                 { "clearRadius", getMonitorClearRadius(monitor) },
                 { "gradientWidth", getMonitorGradientWidth(monitor) },
-                { "falloff", getMonitorFalloff(monitor) }
+                { "falloff", getMonitorFalloff(monitor) },
+                { "roundness", getMonitorRoundness(monitor) },
+                { "stretch", getMonitorStretch(monitor) }
             };
         }
 
