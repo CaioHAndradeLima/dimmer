@@ -35,7 +35,10 @@
 #include "Overlay.h"
 #include "Monitor.h"
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <map>
+#include <vector>
 
 using namespace dimmer;
 
@@ -68,7 +71,9 @@ Overlay::Overlay(HINSTANCE instance, Monitor monitor)
 , monitor(monitor)
 , timerId(0)
 , bgBrush(CreateSolidBrush(RGB(0, 0, 0)))
-, hwnd(nullptr) {
+, hwnd(nullptr)
+, hwndIsVignette(false)
+, lastVignette({}) {
     registerClass(instance, &Overlay::windowProc);
     this->update(monitor);
 }
@@ -169,48 +174,170 @@ void Overlay::disableBrigthnessOverlay() {
 void Overlay::updateBrightnessOverlay() {
     if (!enabled(monitor) || getMonitorOpacity(monitor) == 0.0f) {
         disableBrigthnessOverlay();
+        return;
+    }
+
+    const int shape = getMonitorShape(this->monitor);
+    const bool vignette = (shape != SHAPE_FULL);
+
+    /* a layered window driven by SetLayeredWindowAttributes can't switch to
+    UpdateLayeredWindow (and vice versa), so recreate it when the mode changes. */
+    if (this->hwnd && this->hwndIsVignette != vignette) {
+        disableBrigthnessOverlay();
+    }
+
+    if (!this->hwnd) {
+        this->hwnd =
+            CreateWindowEx(
+                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                className,
+                windowTitle,
+                0,
+                0, 0, 0, 0, /* dimens */
+                nullptr,
+                nullptr,
+                instance,
+                this);
+
+        hwndToOverlay[this->hwnd] = this;
+        this->hwndIsVignette = vignette;
+        this->lastVignette = {};
+
+        SetWindowLong(this->hwnd, GWL_STYLE, 0); /* removes title, borders. */
+    }
+
+    int x = monitor.info.rcMonitor.left;
+    int y = monitor.info.rcMonitor.top;
+    int width = monitor.info.rcMonitor.right - x;
+    int height = monitor.info.rcMonitor.bottom - y;
+
+    float value = getMonitorOpacity(this->monitor);
+    value = std::min(1.0f, std::max(0.0f, value));
+
+    if (vignette) {
+        /* edges may go fully black in vignette mode, the center stays visible */
+        BYTE maxAlpha = (BYTE) std::lround(value * 255.0f);
+        this->renderVignette(x, y, width, height, maxAlpha);
+        SetWindowPos(this->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
     else {
-        if (!this->hwnd) {
-            this->hwnd =
-                CreateWindowEx(
-                    WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
-                    className,
-                    windowTitle,
-                    0,
-                    0, 0, 0, 0, /* dimens */
-                    nullptr,
-                    nullptr,
-                    instance,
-                    this);
+        BYTE opacity = std::min((BYTE)240, (BYTE)(value * 255.0f));
+        SetLayeredWindowAttributes(this->hwnd, 0, opacity, LWA_ALPHA);
+        SetWindowPos(this->hwnd, HWND_TOPMOST, x, y, width, height,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        UpdateWindow(this->hwnd);
+    }
 
-            hwndToOverlay[this->hwnd] = this;
+    this->startTimer();
+}
 
-            SetWindowLong(this->hwnd, GWL_STYLE, 0); /* removes title, borders. */
+void Overlay::renderVignette(int x, int y, int width, int height, BYTE maxAlpha) {
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+
+    const int shape = getMonitorShape(this->monitor);
+    const float clear = std::min(1.0f, std::max(0.0f, getMonitorClearRadius(this->monitor)));
+    const float gradient = std::min(1.0f, std::max(0.01f, getMonitorGradientWidth(this->monitor)));
+    const float falloff = std::min(8.0f, std::max(0.1f, getMonitorFalloff(this->monitor)));
+
+    VignetteKey key = { x, y, width, height, shape, maxAlpha, clear, gradient, falloff };
+    if (key == this->lastVignette) {
+        return; /* nothing changed, keep the current bitmap */
+    }
+
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height; /* top-down */
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    HDC screenDc = GetDC(nullptr);
+    HDC memDc = CreateCompatibleDC(screenDc);
+    void* bits = nullptr;
+    HBITMAP bitmap = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+
+    if (bitmap && bits) {
+        HGDIOBJ oldBitmap = SelectObject(memDc, bitmap);
+
+        /* darkness curve lookup: t in [0, 1] across the gradient band -> alpha.
+        t^falloff: falloff < 1 gets dark quickly, falloff > 1 stays light longer. */
+        constexpr int LUT_SIZE = 2048;
+        std::vector<float> lut(LUT_SIZE);
+        for (int i = 0; i < LUT_SIZE; i++) {
+            float t = (float) i / (LUT_SIZE - 1);
+            lut[i] = maxAlpha * std::pow(t, falloff);
         }
 
-        float red, green, blue;
-        colorTemperatureToRgb(3000, red, green, blue);
-        red = (1.0f - red) * 256.0f;
-        green = (1.0f - green) * 256.0f;
-        blue = (1.0f - blue) * 256.0f;
+        /* 4x4 ordered dither to hide 8-bit banding in the smooth gradient */
+        static const float bayer[4][4] = {
+            {  0,  8,  2, 10 },
+            { 12,  4, 14,  6 },
+            {  3, 11,  1,  9 },
+            { 15,  7, 13,  5 },
+        };
 
-        int x = monitor.info.rcMonitor.left;
-        int y = monitor.info.rcMonitor.top;
-        int width = monitor.info.rcMonitor.right - x;
-        int height = monitor.info.rcMonitor.bottom - y;
+        const float cx = width / 2.0f;
+        const float cy = height / 2.0f;
+        const float cornerDist = std::sqrt(cx * cx + cy * cy);
+        const float invGradient = 1.0f / gradient;
 
-        float value = getMonitorOpacity(this->monitor);
-        value = std::min(1.0f, std::max(0.0f, value));
-        BYTE opacity = std::min((BYTE)240, (BYTE)(value * 255.0f));
+        uint32_t* pixels = static_cast<uint32_t*>(bits);
 
-        SetLayeredWindowAttributes(this->hwnd, 0, opacity, LWA_ALPHA);
-        SetWindowPos(this->hwnd, HWND_TOPMOST, x, y, width, height, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        for (int py = 0; py < height; py++) {
+            float dy = (py + 0.5f) - cy;
+            float dy2 = (shape == SHAPE_ELLIPSE)
+                ? (dy / cy) * (dy / cy) * 0.5f    /* normalized so corners are at 1.0 */
+                : (dy * dy) / (cornerDist * cornerDist);
 
-        UpdateWindow(this->hwnd);
+            uint32_t* row = pixels + (size_t) py * width;
+            for (int px = 0; px < width; px++) {
+                float dx = (px + 0.5f) - cx;
+                float dx2 = (shape == SHAPE_ELLIPSE)
+                    ? (dx / cx) * (dx / cx) * 0.5f
+                    : (dx * dx) / (cornerDist * cornerDist);
 
-        this->startTimer();
+                /* distance from center: 0 at center, 1 at the corners */
+                float d = std::sqrt(dx2 + dy2);
+                float t = (d - clear) * invGradient;
+
+                uint32_t alpha;
+                if (t <= 0.0f) {
+                    alpha = 0;
+                }
+                else {
+                    if (t > 1.0f) t = 1.0f;
+                    float a = lut[(int) (t * (LUT_SIZE - 1))];
+                    a += bayer[py & 3][px & 3] / 16.0f - 0.47f;
+                    alpha = (uint32_t) std::max(0.0f, std::min(255.0f, std::round(a)));
+                }
+
+                /* premultiplied BGRA; color is black so rgb stays 0 */
+                row[px] = alpha << 24;
+            }
+        }
+
+        POINT dst = { x, y };
+        SIZE size = { width, height };
+        POINT src = { 0, 0 };
+        BLENDFUNCTION blend = {};
+        blend.BlendOp = AC_SRC_OVER;
+        blend.SourceConstantAlpha = 255;
+        blend.AlphaFormat = AC_SRC_ALPHA;
+
+        if (UpdateLayeredWindow(this->hwnd, screenDc, &dst, &size, memDc, &src, 0, &blend, ULW_ALPHA)) {
+            this->lastVignette = key;
+        }
+
+        SelectObject(memDc, oldBitmap);
+        DeleteObject(bitmap);
     }
+
+    DeleteDC(memDc);
+    ReleaseDC(nullptr, screenDc);
 }
 
 void Overlay::update(Monitor& monitor) {
@@ -238,6 +365,9 @@ LRESULT CALLBACK Overlay::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     if (overlay != hwndToOverlay.end()) {
         switch (msg) {
             case WM_PAINT: {
+                if (overlay->second->hwndIsVignette) {
+                    break; /* content is supplied by UpdateLayeredWindow */
+                }
                 PAINTSTRUCT ps;
                 HDC hdc = BeginPaint(hwnd, &ps);
                 FillRect(hdc, &ps.rcPaint, overlay->second->bgBrush);

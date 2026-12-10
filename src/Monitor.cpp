@@ -42,16 +42,28 @@ using namespace nlohmann;
 
 constexpr float DEFAULT_OPACITY = 0.3f;
 constexpr int DEFAULT_TEMPERATURE = -1;
+constexpr int DEFAULT_SHAPE = SHAPE_FULL;
+constexpr float DEFAULT_CLEAR_RADIUS = 0.3f;   /* fraction of center-to-corner distance left undimmed */
+constexpr float DEFAULT_GRADIENT_WIDTH = 0.6f; /* fraction of center-to-corner distance the fade spans */
+constexpr float DEFAULT_FALLOFF = 1.0f;        /* curve exponent: <1 darkens fast, >1 darkens slowly */
 
 struct MonitorOptions {
     float opacity;
     int temperature;
     bool enabled;
+    int shape;
+    float clearRadius;
+    float gradientWidth;
+    float falloff;
 
     MonitorOptions() {
         this->opacity = DEFAULT_OPACITY;
         this->temperature = DEFAULT_TEMPERATURE;
         this->enabled = true;
+        this->shape = DEFAULT_SHAPE;
+        this->clearRadius = DEFAULT_CLEAR_RADIUS;
+        this->gradientWidth = DEFAULT_GRADIENT_WIDTH;
+        this->falloff = DEFAULT_FALLOFF;
     }
 };
 
@@ -109,6 +121,42 @@ namespace dimmer {
         saveConfig();
     }
 
+    int getMonitorShape(Monitor& monitor) {
+        return options(monitor).shape;
+    }
+
+    void setMonitorShape(Monitor& monitor, int shape) {
+        options(monitor).shape = shape;
+        saveConfig();
+    }
+
+    float getMonitorClearRadius(Monitor& monitor) {
+        return options(monitor).clearRadius;
+    }
+
+    void setMonitorClearRadius(Monitor& monitor, float radius) {
+        options(monitor).clearRadius = radius;
+        saveConfig();
+    }
+
+    float getMonitorGradientWidth(Monitor& monitor) {
+        return options(monitor).gradientWidth;
+    }
+
+    void setMonitorGradientWidth(Monitor& monitor, float width) {
+        options(monitor).gradientWidth = width;
+        saveConfig();
+    }
+
+    float getMonitorFalloff(Monitor& monitor) {
+        return options(monitor).falloff;
+    }
+
+    void setMonitorFalloff(Monitor& monitor, float falloff) {
+        options(monitor).falloff = falloff;
+        saveConfig();
+    }
+
     bool isPollingEnabled() {
         return pollingEnabled;
     }
@@ -151,6 +199,10 @@ namespace dimmer {
                     options->opacity = value.value<float>("opacity", DEFAULT_OPACITY);
                     options->temperature = value.value<int>("temperature", DEFAULT_TEMPERATURE);
                     options->enabled = value.value<bool>("enabled", true);
+                    options->shape = value.value<int>("shape", DEFAULT_SHAPE);
+                    options->clearRadius = value.value<float>("clearRadius", DEFAULT_CLEAR_RADIUS);
+                    options->gradientWidth = value.value<float>("gradientWidth", DEFAULT_GRADIENT_WIDTH);
+                    options->falloff = value.value<float>("falloff", DEFAULT_FALLOFF);
                     monitorOptions[key] = options;
                 }
             }
@@ -175,7 +227,11 @@ namespace dimmer {
             m[u16to8(monitor.getId())] = {
                 { "opacity", getMonitorOpacity(monitor) },
                 { "temperature", getMonitorTemperature(monitor) },
-                { "enabled", isMonitorEnabled(monitor) }
+                { "enabled", isMonitorEnabled(monitor) },
+                { "shape", getMonitorShape(monitor) },
+                { "clearRadius", getMonitorClearRadius(monitor) },
+                { "gradientWidth", getMonitorGradientWidth(monitor) },
+                { "falloff", getMonitorFalloff(monitor) }
             };
         }
 

@@ -1,0 +1,19 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build (Release|Win32)
+        run: msbuild src\dimmer.sln /p:Configuration=Release /p:Platform=x86 /m
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dimmer
+          path: src\Release\dimmer.exe

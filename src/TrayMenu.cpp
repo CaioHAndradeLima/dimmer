@@ -41,6 +41,8 @@
 #include <map>
 #include <memory>
 #include <algorithm>
+#include <cmath>
+#include <string>
 
 using namespace dimmer;
 
@@ -58,7 +60,27 @@ using namespace dimmer;
 #define MENU_ID_5500K (MENU_ID_MONITOR_USER + 4)
 #define MENU_ID_6000K (MENU_ID_MONITOR_USER + 5)
 
-constexpr wchar_t version[] = L"v0.3";
+/* per-monitor vignette options. ids are (monitor base) + value, all below 1000 */
+#define MENU_ID_SHAPE_BASE 200     /* 200 + shape (0..2) */
+#define MENU_ID_CLEAR_BASE 300     /* 300 + clear radius percent (0..90) */
+#define MENU_ID_GRADIENT_BASE 400  /* 400 + gradient width percent (10..100) */
+#define MENU_ID_FALLOFF_BASE 600   /* 600 + index into falloffOptions */
+
+struct FalloffOption { float value; const wchar_t* label; };
+static const FalloffOption falloffOptions[] = {
+    { 0.35f, L"very fast" },
+    { 0.6f,  L"fast" },
+    { 1.0f,  L"linear" },
+    { 1.8f,  L"slow" },
+    { 3.0f,  L"very slow" },
+};
+constexpr int falloffCount = sizeof(falloffOptions) / sizeof(falloffOptions[0]);
+
+static int percent(float f) {
+    return (int) std::lround(f * 100.0f);
+}
+
+constexpr wchar_t version[] = L"v0.4-vignette";
 constexpr wchar_t className[] = L"DimmerTrayMenuClass";
 constexpr wchar_t windowTitle[] = L"DimmerTrayMenuWindow";
 constexpr int offscreen = -32000;
@@ -111,6 +133,7 @@ static HMENU createMenu(HWND hwnd) {
             menuId = baseId + (j * 10);
             AppendMenu(brightnessMenu, flags, menuId, title.c_str());
         }
+        AppendMenu(brightnessMenu, (checkedValue == 95) ? MF_CHECKED : 0, baseId + 95, L"5%");
 
         /* "temperature" submenu */
         HMENU tempMenu = CreatePopupMenu();
@@ -121,10 +144,53 @@ static HMENU createMenu(HWND hwnd) {
         AppendMenu(tempMenu, checked(currentTemp, 5500), baseId + MENU_ID_5500K, L"5500k");
         AppendMenu(tempMenu, checked(currentTemp, 6000), baseId + MENU_ID_6000K, L"6000k");
 
-        /* brightness, temperature popup */
+        /* "shape" submenu */
+        HMENU shapeMenu = CreatePopupMenu();
+        const int shape = getMonitorShape(m);
+        AppendMenu(shapeMenu, checked(shape, SHAPE_FULL), baseId + MENU_ID_SHAPE_BASE + SHAPE_FULL, L"whole screen");
+        AppendMenu(shapeMenu, checked(shape, SHAPE_CIRCLE), baseId + MENU_ID_SHAPE_BASE + SHAPE_CIRCLE, L"round gradient (circle)");
+        AppendMenu(shapeMenu, checked(shape, SHAPE_ELLIPSE), baseId + MENU_ID_SHAPE_BASE + SHAPE_ELLIPSE, L"round gradient (fit screen)");
+
+        const UINT vignetteFlags = (shape == SHAPE_FULL) ? MF_GRAYED : MF_ENABLED;
+
+        /* "clear center" submenu: size of the undimmed middle */
+        HMENU clearMenu = CreatePopupMenu();
+        const int clearValue = percent(getMonitorClearRadius(m));
+        for (int pct = 0; pct <= 90; pct += 10) {
+            std::wstring title = (pct == 0) ? L"none" : std::to_wstring(pct) + L"%";
+            AppendMenu(clearMenu, checked(clearValue, pct), baseId + MENU_ID_CLEAR_BASE + pct, title.c_str());
+        }
+
+        /* "gradient width" submenu: how far the fade stretches */
+        HMENU gradientMenu = CreatePopupMenu();
+        const int gradientValue = percent(getMonitorGradientWidth(m));
+        for (int pct = 10; pct <= 100; pct += 10) {
+            std::wstring title = std::to_wstring(pct) + L"%";
+            if (pct == 10) title += L" (hard edge)";
+            if (pct == 100) title += L" (very soft)";
+            AppendMenu(gradientMenu, checked(gradientValue, pct), baseId + MENU_ID_GRADIENT_BASE + pct, title.c_str());
+        }
+
+        /* "falloff" submenu: how quickly it gets dark inside the fade */
+        HMENU falloffMenu = CreatePopupMenu();
+        const int falloffValue = percent(getMonitorFalloff(m));
+        for (int k = 0; k < falloffCount; k++) {
+            AppendMenu(
+                falloffMenu,
+                checked(falloffValue, percent(falloffOptions[k].value)),
+                baseId + MENU_ID_FALLOFF_BASE + k,
+                falloffOptions[k].label);
+        }
+
+        /* per-monitor popup */
         HMENU brightTempMenu = CreatePopupMenu();
-        AppendMenu(brightTempMenu, MF_POPUP, (UINT_PTR) brightnessMenu, L"brightness");
+        AppendMenu(brightTempMenu, MF_POPUP, (UINT_PTR) brightnessMenu, L"brightness (darkest point)");
         AppendMenu(brightTempMenu, MF_POPUP, (UINT_PTR) tempMenu, L"temperature");
+        AppendMenu(brightTempMenu, MF_SEPARATOR, 0, L"-");
+        AppendMenu(brightTempMenu, MF_POPUP, (UINT_PTR) shapeMenu, L"shape");
+        AppendMenu(brightTempMenu, MF_POPUP | vignetteFlags, (UINT_PTR) clearMenu, L"clear center size");
+        AppendMenu(brightTempMenu, MF_POPUP | vignetteFlags, (UINT_PTR) gradientMenu, L"gradient width");
+        AppendMenu(brightTempMenu, MF_POPUP | vignetteFlags, (UINT_PTR) falloffMenu, L"how fast it gets dark");
 
         /* main menu */
         UINT submenuEnabled = isDimmerEnabled() ? MF_ENABLED : MF_DISABLED;
@@ -325,12 +391,21 @@ LRESULT CALLBACK TrayMenu::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                             }
                             setMonitorTemperature(monitor, temperature);
                         }
-                        else if (id >= MENU_ID_MONITOR_BASE) {
-                            /* if above MENU_ID_MONITOR_USER it's not one of the % toggles */
-                            if (value < MENU_ID_MONITOR_USER) {
-                                float opacity = (float)value / 100;
-                                setMonitorOpacity(monitor, opacity);
-                            }
+                        else if (value >= MENU_ID_SHAPE_BASE && value <= MENU_ID_SHAPE_BASE + SHAPE_ELLIPSE) {
+                            setMonitorShape(monitor, (int) (value - MENU_ID_SHAPE_BASE));
+                        }
+                        else if (value >= MENU_ID_CLEAR_BASE && value <= MENU_ID_CLEAR_BASE + 90) {
+                            setMonitorClearRadius(monitor, (value - MENU_ID_CLEAR_BASE) / 100.0f);
+                        }
+                        else if (value > MENU_ID_GRADIENT_BASE && value <= MENU_ID_GRADIENT_BASE + 100) {
+                            setMonitorGradientWidth(monitor, (value - MENU_ID_GRADIENT_BASE) / 100.0f);
+                        }
+                        else if (value >= MENU_ID_FALLOFF_BASE && value < MENU_ID_FALLOFF_BASE + falloffCount) {
+                            setMonitorFalloff(monitor, falloffOptions[value - MENU_ID_FALLOFF_BASE].value);
+                        }
+                        else if (value < MENU_ID_MONITOR_USER) {
+                            /* one of the brightness % toggles */
+                            setMonitorOpacity(monitor, (float) value / 100);
                         }
                     }
                 }
