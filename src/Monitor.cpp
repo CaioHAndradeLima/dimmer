@@ -35,46 +35,20 @@
 #include "Monitor.h"
 #include "Util.h"
 #include <map>
+#include <memory>
+#include <cmath>
 #include "json.hpp"
 
 using namespace dimmer;
 using namespace nlohmann;
 
-constexpr float DEFAULT_OPACITY = 0.3f;
-constexpr int DEFAULT_TEMPERATURE = -1;
-constexpr int DEFAULT_SHAPE = SHAPE_FULL;
-/* sizes below are relative to half the screen height (1.0 = touches top/bottom edge) */
-constexpr float DEFAULT_CLEAR_RADIUS = 0.5f;   /* size of the undimmed center */
-constexpr float DEFAULT_GRADIENT_WIDTH = 1.0f; /* how far the fade stretches beyond the clear center */
-constexpr float DEFAULT_FALLOFF = 1.0f;        /* curve exponent: <1 darkens fast, >1 darkens slowly */
-constexpr float DEFAULT_ROUNDNESS = 1.0f;      /* 1 = circle/ellipse, 0 = square/rectangle */
-constexpr float DEFAULT_STRETCH = 0.5f;        /* 0 = true circle, 1 = stretched to the screen's aspect ratio */
-
 struct MonitorOptions {
-    float opacity;
-    int temperature;
-    bool enabled;
-    int shape;
-    float clearRadius;
-    float gradientWidth;
-    float falloff;
-    float roundness;
-    float stretch;
-
-    MonitorOptions() {
-        this->opacity = DEFAULT_OPACITY;
-        this->temperature = DEFAULT_TEMPERATURE;
-        this->enabled = true;
-        this->shape = DEFAULT_SHAPE;
-        this->clearRadius = DEFAULT_CLEAR_RADIUS;
-        this->gradientWidth = DEFAULT_GRADIENT_WIDTH;
-        this->falloff = DEFAULT_FALLOFF;
-        this->roundness = DEFAULT_ROUNDNESS;
-        this->stretch = DEFAULT_STRETCH;
-    }
+    Layout layout;
+    bool enabled = true;
 };
 
 static std::map<std::wstring, std::shared_ptr<MonitorOptions>> monitorOptions;
+static std::map<std::wstring, Layout> profiles;
 static bool pollingEnabled = false;
 static bool globalEnabled = true;
 
@@ -97,7 +71,58 @@ static MonitorOptions& options(Monitor& monitor) {
     return *monitorOptions[id];
 }
 
+static json layoutToJson(const Layout& l) {
+    return {
+        { "dim", l.dim },
+        { "edgeDarkness", l.edgeDarkness },
+        { "clearRadius", l.clearRadius },
+        { "gradientWidth", l.gradientWidth },
+        { "falloff", l.falloff },
+        { "roundness", l.roundness },
+        { "stretch", l.stretch },
+        { "temperature", l.temperature },
+    };
+}
+
+static Layout layoutFromJson(const json& j) {
+    Layout d, l;
+
+    if (j.find("dim") == j.end() && j.find("opacity") != j.end()) {
+        /* config from an older version: "opacity" + "shape". shape 1 meant the
+        opacity was the gradient's edge darkness, otherwise a whole-screen dim. */
+        float opacity = j.value<float>("opacity", d.dim);
+        if (j.value<int>("shape", 0) != 0) {
+            l.dim = 0.0f;
+            l.edgeDarkness = opacity;
+        }
+        else {
+            l.dim = opacity;
+            l.edgeDarkness = 0.0f;
+        }
+    }
+    else {
+        l.dim = j.value<float>("dim", d.dim);
+        l.edgeDarkness = j.value<float>("edgeDarkness", d.edgeDarkness);
+    }
+
+    l.clearRadius = j.value<float>("clearRadius", d.clearRadius);
+    l.gradientWidth = j.value<float>("gradientWidth", d.gradientWidth);
+    l.falloff = j.value<float>("falloff", d.falloff);
+    l.roundness = j.value<float>("roundness", d.roundness);
+    l.stretch = j.value<float>("stretch", d.stretch);
+    l.temperature = j.value<int>("temperature", d.temperature);
+    return l;
+}
+
 namespace dimmer {
+    bool Layout::approximately(const Layout& o) const {
+        auto similar = [](float a, float b) { return std::fabs(a - b) < 0.006f; };
+        return similar(dim, o.dim) && similar(edgeDarkness, o.edgeDarkness) &&
+            similar(clearRadius, o.clearRadius) && similar(gradientWidth, o.gradientWidth) &&
+            std::fabs(falloff - o.falloff) < 0.03f && similar(roundness, o.roundness) &&
+            similar(stretch, o.stretch) && temperature == o.temperature;
+    }
+
     std::vector<Monitor> queryMonitors() {
         std::vector<Monitor> result;
 
@@ -110,85 +135,57 @@ namespace dimmer {
         return result;
     }
 
+    Layout getMonitorLayout(Monitor& monitor) {
+        return options(monitor).layout;
+    }
+
+    void setMonitorLayout(Monitor& monitor, const Layout& layout) {
+        options(monitor).layout = layout;
+        saveConfig();
+    }
+
     float getMonitorOpacity(Monitor& monitor) {
-        return options(monitor).opacity;
+        return options(monitor).layout.dim;
     }
 
     void setMonitorOpacity(Monitor& monitor, float opacity) {
-        options(monitor).opacity = opacity;
+        options(monitor).layout.dim = opacity;
         saveConfig();
     }
 
     int getMonitorTemperature(Monitor& monitor) {
-        return options(monitor).temperature;
+        return options(monitor).layout.temperature;
     }
 
     void setMonitorTemperature(Monitor& monitor, int temperature) {
-        options(monitor).temperature = temperature;
+        options(monitor).layout.temperature = temperature;
         saveConfig();
     }
 
-    int getMonitorShape(Monitor& monitor) {
-        return options(monitor).shape;
+    std::vector<std::wstring> listProfiles() {
+        std::vector<std::wstring> names;
+        for (auto& it : profiles) {
+            names.push_back(it.first);
+        }
+        return names;
     }
 
-    void setMonitorShape(Monitor& monitor, int shape) {
-        options(monitor).shape = shape;
+    bool getProfile(const std::wstring& name, Layout& out) {
+        auto it = profiles.find(name);
+        if (it == profiles.end()) {
+            return false;
+        }
+        out = it->second;
+        return true;
+    }
+
+    void saveProfile(const std::wstring& name, const Layout& layout) {
+        profiles[name] = layout;
         saveConfig();
     }
 
-    float getMonitorClearRadius(Monitor& monitor) {
-        return options(monitor).clearRadius;
-    }
-
-    void setMonitorClearRadius(Monitor& monitor, float radius) {
-        options(monitor).clearRadius = radius;
-        saveConfig();
-    }
-
-    float getMonitorGradientWidth(Monitor& monitor) {
-        return options(monitor).gradientWidth;
-    }
-
-    void setMonitorGradientWidth(Monitor& monitor, float width) {
-        options(monitor).gradientWidth = width;
-        saveConfig();
-    }
-
-    float getMonitorFalloff(Monitor& monitor) {
-        return options(monitor).falloff;
-    }
-
-    void setMonitorFalloff(Monitor& monitor, float falloff) {
-        options(monitor).falloff = falloff;
-        saveConfig();
-    }
-
-    float getMonitorRoundness(Monitor& monitor) {
-        return options(monitor).roundness;
-    }
-
-    void setMonitorRoundness(Monitor& monitor, float roundness) {
-        options(monitor).roundness = roundness;
-        saveConfig();
-    }
-
-    float getMonitorStretch(Monitor& monitor) {
-        return options(monitor).stretch;
-    }
-
-    void setMonitorStretch(Monitor& monitor, float stretch) {
-        options(monitor).stretch = stretch;
-        saveConfig();
-    }
-
-    void resetMonitorShapeOptions(Monitor& monitor) {
-        auto& o = options(monitor);
-        o.clearRadius = DEFAULT_CLEAR_RADIUS;
-        o.gradientWidth = DEFAULT_GRADIENT_WIDTH;
-        o.falloff = DEFAULT_FALLOFF;
-        o.roundness = DEFAULT_ROUNDNESS;
-        o.stretch = DEFAULT_STRETCH;
+    void deleteProfile(const std::wstring& name) {
+        profiles.erase(name);
         saveConfig();
     }
 
@@ -228,19 +225,17 @@ namespace dimmer {
             auto m = j.find("monitors");
             if (m != j.end()) {
                 for (auto it = (*m).begin(); it != (*m).end(); ++it) {
-                    auto key = u8to16(it.key());
-                    auto value = it.value();
                     auto options = std::make_shared<MonitorOptions>();
-                    options->opacity = value.value<float>("opacity", DEFAULT_OPACITY);
-                    options->temperature = value.value<int>("temperature", DEFAULT_TEMPERATURE);
-                    options->enabled = value.value<bool>("enabled", true);
-                    options->shape = value.value<int>("shape", DEFAULT_SHAPE);
-                    options->clearRadius = value.value<float>("clearRadius", DEFAULT_CLEAR_RADIUS);
-                    options->gradientWidth = value.value<float>("gradientWidth", DEFAULT_GRADIENT_WIDTH);
-                    options->falloff = value.value<float>("falloff", DEFAULT_FALLOFF);
-                    options->roundness = value.value<float>("roundness", DEFAULT_ROUNDNESS);
-                    options->stretch = value.value<float>("stretch", DEFAULT_STRETCH);
-                    monitorOptions[key] = options;
+                    options->layout = layoutFromJson(it.value());
+                    options->enabled = it.value().value<bool>("enabled", true);
+                    monitorOptions[u8to16(it.key())] = options;
+                }
+            }
+
+            auto p = j.find("profiles");
+            if (p != j.end()) {
+                for (auto it = (*p).begin(); it != (*p).end(); ++it) {
+                    profiles[u8to16(it.key())] = layoutFromJson(it.value());
                 }
             }
 
@@ -256,22 +251,19 @@ namespace dimmer {
     }
 
     void saveConfig() {
-        json j = { { "monitors", { } } };
+        json j = { { "monitors", json::object() }, { "profiles", json::object() } };
         json& m = j["monitors"];
 
         auto monitors = queryMonitors();
         for (auto monitor : monitors) {
-            m[u16to8(monitor.getId())] = {
-                { "opacity", getMonitorOpacity(monitor) },
-                { "temperature", getMonitorTemperature(monitor) },
-                { "enabled", isMonitorEnabled(monitor) },
-                { "shape", getMonitorShape(monitor) },
-                { "clearRadius", getMonitorClearRadius(monitor) },
-                { "gradientWidth", getMonitorGradientWidth(monitor) },
-                { "falloff", getMonitorFalloff(monitor) },
-                { "roundness", getMonitorRoundness(monitor) },
-                { "stretch", getMonitorStretch(monitor) }
-            };
+            json entry = layoutToJson(getMonitorLayout(monitor));
+            entry["enabled"] = isMonitorEnabled(monitor);
+            m[u16to8(monitor.getId())] = entry;
+        }
+
+        json& p = j["profiles"];
+        for (auto& it : profiles) {
+            p[u16to8(it.first)] = layoutToJson(it.second);
         }
 
         j["general"] = {

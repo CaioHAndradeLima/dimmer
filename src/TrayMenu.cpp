@@ -62,8 +62,9 @@ using namespace dimmer;
 #define MENU_ID_6000K (MENU_ID_MONITOR_USER + 5)
 
 /* per-monitor gradient options. ids are (monitor base) + value, all below 1000 */
-#define MENU_ID_ROUND_TOGGLE 200
 #define MENU_ID_SETTINGS 201
+#define MENU_ID_PROFILE_BASE 300   /* 300 + profile index (up to 600 profiles) */
+#define MENU_ID_PROFILE_MAX 899
 
 
 constexpr wchar_t version[] = L"v0.4-vignette";
@@ -119,7 +120,6 @@ static HMENU createMenu(HWND hwnd) {
             menuId = baseId + (j * 10);
             AppendMenu(brightnessMenu, flags, menuId, title.c_str());
         }
-        AppendMenu(brightnessMenu, (checkedValue == 95) ? MF_CHECKED : 0, baseId + 95, L"5%");
 
         /* "temperature" submenu */
         HMENU tempMenu = CreatePopupMenu();
@@ -132,11 +132,25 @@ static HMENU createMenu(HWND hwnd) {
 
         /* per-monitor popup */
         HMENU brightTempMenu = CreatePopupMenu();
-        AppendMenu(brightTempMenu, MF_POPUP, (UINT_PTR) brightnessMenu, L"brightness (darkest point)");
-        AppendMenu(brightTempMenu, MF_POPUP, (UINT_PTR) tempMenu, L"temperature");
+        /* "profiles" submenu: restore a saved layout onto this monitor */
+        HMENU profilesMenu = CreatePopupMenu();
+        const Layout layout = getMonitorLayout(m);
+        auto profileNames = listProfiles();
+        for (size_t k = 0; k < profileNames.size() && MENU_ID_PROFILE_BASE + k <= MENU_ID_PROFILE_MAX; k++) {
+            Layout p;
+            getProfile(profileNames[k], p);
+            UINT flags = p.approximately(layout) ? MF_CHECKED : MF_UNCHECKED;
+            AppendMenu(profilesMenu, flags, baseId + MENU_ID_PROFILE_BASE + k, profileNames[k].c_str());
+        }
+        if (profileNames.empty()) {
+            AppendMenu(profilesMenu, MF_GRAYED, 0, L"(no profiles yet - save one in layout & profiles)");
+        }
+
+        AppendMenu(brightTempMenu, 0, baseId + MENU_ID_SETTINGS, L"layout && profiles...");
+        AppendMenu(brightTempMenu, MF_POPUP, (UINT_PTR) profilesMenu, L"profiles");
         AppendMenu(brightTempMenu, MF_SEPARATOR, 0, L"-");
-        AppendMenu(brightTempMenu, checked(getMonitorShape(m), SHAPE_ROUND), baseId + MENU_ID_ROUND_TOGGLE, L"round gradient");
-        AppendMenu(brightTempMenu, 0, baseId + MENU_ID_SETTINGS, L"gradient settings (sliders)...");
+        AppendMenu(brightTempMenu, MF_POPUP, (UINT_PTR) brightnessMenu, L"brightness");
+        AppendMenu(brightTempMenu, MF_POPUP, (UINT_PTR) tempMenu, L"temperature");
 
         /* main menu */
         UINT submenuEnabled = isDimmerEnabled() ? MF_ENABLED : MF_DISABLED;
@@ -337,9 +351,13 @@ LRESULT CALLBACK TrayMenu::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                             }
                             setMonitorTemperature(monitor, temperature);
                         }
-                        else if (value == MENU_ID_ROUND_TOGGLE) {
-                            bool round = getMonitorShape(monitor) == SHAPE_ROUND;
-                            setMonitorShape(monitor, round ? SHAPE_FULL : SHAPE_ROUND);
+                        else if (value >= MENU_ID_PROFILE_BASE && value <= MENU_ID_PROFILE_MAX) {
+                            auto names = listProfiles();
+                            size_t k = value - MENU_ID_PROFILE_BASE;
+                            Layout layout;
+                            if (k < names.size() && getProfile(names[k], layout)) {
+                                setMonitorLayout(monitor, layout);
+                            }
                         }
                         else if (value == MENU_ID_SETTINGS) {
                             auto changed = instance->monitorsChanged;
@@ -355,6 +373,7 @@ LRESULT CALLBACK TrayMenu::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 }
 
                 hwndToInstance.find(hwnd)->second->notify();
+                refreshSettingsWindow();
 
                 if (instance->popupMenuChanged) {
                     instance->popupMenuChanged(false);

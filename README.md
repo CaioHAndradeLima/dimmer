@@ -8,27 +8,30 @@ the app works by applying a semi-transparent overlay on top of all other running
 
 **dimmer** is also has very basic support for adjusting color temperature -- you can select 4000, 4500, 5000, 5500, or 6000 kelvin emulation. just like brightness, temperature can be changed on a per-monitor basis. 
 
-# round gradient mode (added in this fork)
+# layouts & profiles (added in this fork)
 
-instead of dimming the whole screen evenly, each monitor can use a **round gradient**: the center stays clear and it gets darker toward the edges. it is always centered and works well on ultrawide screens.
+each monitor has one **layout** that combines whole-screen brightness, a centered **round gradient** (clear in the middle, darker toward the edges, works well on ultrawide screens) and color temperature. the two dims stack: brightness dims everything evenly, and the gradient adds extra darkness toward the edges.
 
 tray icon → pick a monitor →
-- **round gradient** turns the mode on or off quickly
-- **gradient settings (sliders)...** opens a window with live sliders:
+- **layout & profiles...** opens the layout window (changes apply live while you drag)
+- **profiles** restores a saved profile onto that monitor (✓ = the profile the monitor currently matches)
+- **brightness** / **temperature** are quick presets, same as the original app
 
-| slider | what it does |
+| control | what it does |
 |---|---|
-| **round gradient** (checkbox) | on = gradient, off = original whole-screen dim |
-| **darkness at the edges** | how dark the darkest part gets (can go fully black, the center stays visible) |
+| **profile** box + **restore / save / delete** | pick a saved profile to restore or delete it, or type a new name and press save to store the current layout (saving under an existing name asks before overwriting) |
+| **brightness (whole screen)** | dims the entire screen evenly |
+| **edge darkness (round gradient)** | extra darkness at the edges. `0%` = gradient off (classic dimmer) |
 | **clear center size** | size of the untouched middle. `100%` = reaches the top/bottom edge |
 | **gradient width** | how far the fade stretches. small = hard edge, large = very soft |
 | **how fast it gets dark** | the curve inside the fade. left = stays light longer, right = darkens quickly |
 | **roundness** | `100%` = circle/ellipse … `0%` = square/rectangle |
-| **stretch to screen** | `0%` = perfect circle, `100%` = stretched to the full screen width (good for ultrawide) |
+| **stretch to screen** | `0%` = perfect circle, `100%` = stretched to the full screen width |
+| **color temperature** | warm tint, from default to 4500k |
 
-changes apply while you drag and are saved per monitor in `%APPDATA%\dimmer\config.json`.
+everything (current layouts + profiles) is saved in `%APPDATA%\dimmer\config.json`. a profile is not tied to a monitor, so you can restore it onto any of them. configs from older versions are converted automatically.
 
-to preview settings without windows: `c++ -std=c++17 -O2 -Isrc scripts/preview.cpp -o build/preview && build/preview out.pgm 3440 1440 0.9 0.5 1.0 1.0 1.0 0.5`
+to preview a layout without windows: `c++ -std=c++17 -O2 -Isrc scripts/preview.cpp -o build/preview && build/preview out.pgm 3440 1440 0.9 0.5 1.0 1.0 1.0 0.5 0.3`
 
 # building
 

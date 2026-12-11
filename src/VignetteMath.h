@@ -10,7 +10,8 @@ tested/previewed on any platform (see scripts/preview.cpp). */
 
 namespace dimmer {
     struct VignetteParams {
-        uint8_t maxAlpha;  /* darkness at the edges, 0..255 */
+        uint8_t baseAlpha; /* whole-screen dim, applied everywhere, 0..255 */
+        uint8_t maxAlpha;  /* extra gradient darkness at the edges, 0..255 */
         float clear;       /* clear center size, 1.0 = reaches the short screen edge */
         float gradient;    /* width of the fade, same units */
         float falloff;     /* curve exponent: <1 darkens fast, >1 darkens slowly */
@@ -23,6 +24,13 @@ namespace dimmer {
         auto clamp = [](float x, float lo, float hi) { return std::min(hi, std::max(lo, x)); };
 
         const float maxAlpha = v.maxAlpha;
+        const float baseAlpha = v.baseAlpha;
+
+        /* stack the whole-screen dim and the gradient like two black layers:
+        light left = (1 - base) * (1 - gradient) */
+        auto combine = [baseAlpha](float g) {
+            return 255.0f - (255.0f - baseAlpha) * (255.0f - g) / 255.0f;
+        };
         const float clear = clamp(v.clear, 0.0f, 5.0f);
         const float gradient = clamp(v.gradient, 0.01f, 5.0f);
         const float falloff = clamp(v.falloff, 0.1f, 8.0f);
@@ -62,7 +70,7 @@ namespace dimmer {
         std::vector<float> lut(LUT_SIZE);
         for (int i = 0; i < LUT_SIZE; i++) {
             float t = (float) i / (LUT_SIZE - 1);
-            lut[i] = maxAlpha * std::pow(t, falloff);
+            lut[i] = combine(maxAlpha * std::pow(t, falloff));
         }
 
         std::vector<float> quadrant((size_t) qw * qh);
@@ -78,10 +86,10 @@ namespace dimmer {
             for (int i = 0; i < qw; i++) {
                 float sum = colTerm[i] + rowTerm[j];
                 if (sum <= sClear) {
-                    out[i] = 0.0f;
+                    out[i] = baseAlpha;
                 }
                 else if (sum >= sFull) {
-                    out[i] = maxAlpha;
+                    out[i] = combine(maxAlpha);
                 }
                 else {
                     float d = isCircle ? std::sqrt(sum) : std::pow(sum, invP);

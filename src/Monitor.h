@@ -66,28 +66,44 @@ namespace dimmer {
         MONITORINFOEX info;
     };
 
-    /* overlay shapes */
-    constexpr int SHAPE_FULL = 0;     /* classic: uniform dim over the whole screen */
-    constexpr int SHAPE_ROUND = 1;    /* gradient: clear center, darker toward the edges */
+    /* everything that defines how one monitor looks. one layout combines the
+    whole-screen brightness and the round gradient; it is also what a profile stores. */
+    struct Layout {
+        float dim = 0.3f;           /* whole-screen dim, 0 = full brightness */
+        float edgeDarkness = 0.0f;  /* extra darkness at the edges from the gradient, 0 = off */
+        /* gradient shape. sizes are relative to half the SHORT screen side (1.0 = touches top/bottom) */
+        float clearRadius = 0.5f;   /* size of the clear center */
+        float gradientWidth = 1.0f; /* how far the fade stretches */
+        float falloff = 1.0f;       /* curve exponent: <1 darkens fast, >1 darkens slowly */
+        float roundness = 1.0f;     /* 1 = circle/ellipse, 0 = square/rectangle */
+        float stretch = 0.5f;       /* 0 = true circle, 1 = stretched to the screen's aspect ratio */
+        int temperature = -1;       /* color temperature in kelvin, -1 = default */
+
+        bool operator==(const Layout& o) const {
+            return dim == o.dim && edgeDarkness == o.edgeDarkness && clearRadius == o.clearRadius &&
+                gradientWidth == o.gradientWidth && falloff == o.falloff && roundness == o.roundness &&
+                stretch == o.stretch && temperature == o.temperature;
+        }
+
+        /* "same" within slider precision, used to tick the active profile */
+        bool approximately(const Layout& o) const;
+    };
 
     extern std::vector<Monitor> queryMonitors();
-    extern float getMonitorOpacity(Monitor& monitor);
+
+    extern Layout getMonitorLayout(Monitor& monitor);
+    extern void setMonitorLayout(Monitor& monitor, const Layout& layout);
+    extern float getMonitorOpacity(Monitor& monitor); /* = layout.dim */
     extern void setMonitorOpacity(Monitor& monitor, float opacity);
     extern int getMonitorTemperature(Monitor& monitor);
     extern void setMonitorTemperature(Monitor& monitor, int temperature);
-    extern int getMonitorShape(Monitor& monitor);
-    extern void setMonitorShape(Monitor& monitor, int shape);
-    extern float getMonitorClearRadius(Monitor& monitor);
-    extern void setMonitorClearRadius(Monitor& monitor, float radius);
-    extern float getMonitorGradientWidth(Monitor& monitor);
-    extern void setMonitorGradientWidth(Monitor& monitor, float width);
-    extern float getMonitorFalloff(Monitor& monitor);
-    extern void setMonitorFalloff(Monitor& monitor, float falloff);
-    extern float getMonitorRoundness(Monitor& monitor);
-    extern void setMonitorRoundness(Monitor& monitor, float roundness);
-    extern float getMonitorStretch(Monitor& monitor);
-    extern void setMonitorStretch(Monitor& monitor, float stretch);
-    extern void resetMonitorShapeOptions(Monitor& monitor);
+
+    /* named profiles: saved layouts that can be restored onto any monitor */
+    extern std::vector<std::wstring> listProfiles(); /* sorted by name */
+    extern bool getProfile(const std::wstring& name, Layout& out);
+    extern void saveProfile(const std::wstring& name, const Layout& layout);
+    extern void deleteProfile(const std::wstring& name);
+
     extern bool isMonitorEnabled(Monitor& monitor);
     extern void setMonitorEnabled(Monitor& monitor, bool enabled);
     extern bool isPollingEnabled();

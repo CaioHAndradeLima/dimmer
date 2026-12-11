@@ -54,25 +54,21 @@ namespace dimmer {
             void updateColorTemperature();
             void disableBrigthnessOverlay();
             void updateBrightnessOverlay();
-            void renderVignette(int x, int y, int width, int height, BYTE maxAlpha);
+            void render(int x, int y, int width, int height, const Layout& layout);
 
             Monitor monitor;
             HINSTANCE instance;
-            HBRUSH bgBrush;
             UINT_PTR timerId;
             HWND hwnd;
-            bool hwndIsVignette; /* per-pixel alpha (UpdateLayeredWindow) vs uniform alpha */
 
-            /* parameters of the last rendered vignette, so we only redraw when they change */
-            struct VignetteKey {
+            /* what was last drawn, so we only redraw when something changed */
+            struct RenderKey {
                 int x, y, width, height;
-                BYTE alpha;
-                float clear, gradient, falloff, roundness, stretch;
-                bool operator==(const VignetteKey& o) const {
+                Layout layout;
+                bool operator==(const RenderKey& o) const {
                     return x == o.x && y == o.y && width == o.width && height == o.height &&
-                        alpha == o.alpha && clear == o.clear && gradient == o.gradient &&
-                        falloff == o.falloff && roundness == o.roundness && stretch == o.stretch;
+                        layout == o.layout;
                 }
-            } lastVignette;
+            } lastRender;
     };
 }

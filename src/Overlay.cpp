@@ -71,10 +71,8 @@ Overlay::Overlay(HINSTANCE instance, Monitor monitor)
 : instance(instance)
 , monitor(monitor)
 , timerId(0)
-, bgBrush(CreateSolidBrush(RGB(0, 0, 0)))
 , hwnd(nullptr)
-, hwndIsVignette(false)
-, lastVignette({}) {
+, lastRender({}) {
     registerClass(instance, &Overlay::windowProc);
     this->update(monitor);
 }
@@ -82,7 +80,6 @@ Overlay::Overlay(HINSTANCE instance, Monitor monitor)
 Overlay::~Overlay() {
     this->disableColorTemperature();
     this->disableBrigthnessOverlay();
-    DeleteObject(this->bgBrush);
 }
 
 static void colorTemperatureToRgb(int kelvin, float& red, float& green, float& blue) {
@@ -173,18 +170,11 @@ void Overlay::disableBrigthnessOverlay() {
 }
 
 void Overlay::updateBrightnessOverlay() {
-    if (!enabled(monitor) || getMonitorOpacity(monitor) == 0.0f) {
+    Layout layout = getMonitorLayout(this->monitor);
+
+    if (!enabled(monitor) || (layout.dim <= 0.0f && layout.edgeDarkness <= 0.0f)) {
         disableBrigthnessOverlay();
         return;
-    }
-
-    const int shape = getMonitorShape(this->monitor);
-    const bool vignette = (shape != SHAPE_FULL);
-
-    /* a layered window driven by SetLayeredWindowAttributes can't switch to
-    UpdateLayeredWindow (and vice versa), so recreate it when the mode changes. */
-    if (this->hwnd && this->hwndIsVignette != vignette) {
-        disableBrigthnessOverlay();
     }
 
     if (!this->hwnd) {
@@ -201,8 +191,7 @@ void Overlay::updateBrightnessOverlay() {
                 this);
 
         hwndToOverlay[this->hwnd] = this;
-        this->hwndIsVignette = vignette;
-        this->lastVignette = {};
+        this->lastRender = {};
 
         SetWindowLong(this->hwnd, GWL_STYLE, 0); /* removes title, borders. */
     }
@@ -212,43 +201,38 @@ void Overlay::updateBrightnessOverlay() {
     int width = monitor.info.rcMonitor.right - x;
     int height = monitor.info.rcMonitor.bottom - y;
 
-    float value = getMonitorOpacity(this->monitor);
-    value = std::min(1.0f, std::max(0.0f, value));
+    this->render(x, y, width, height, layout);
 
-    if (vignette) {
-        /* edges may go fully black in vignette mode, the center stays visible */
-        BYTE maxAlpha = (BYTE) std::lround(value * 255.0f);
-        this->renderVignette(x, y, width, height, maxAlpha);
-        SetWindowPos(this->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    }
-    else {
-        BYTE opacity = std::min((BYTE)240, (BYTE)(value * 255.0f));
-        SetLayeredWindowAttributes(this->hwnd, 0, opacity, LWA_ALPHA);
-        SetWindowPos(this->hwnd, HWND_TOPMOST, x, y, width, height,
-            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        UpdateWindow(this->hwnd);
-    }
+    SetWindowPos(this->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 
     this->startTimer();
 }
 
-void Overlay::renderVignette(int x, int y, int width, int height, BYTE maxAlpha) {
+void Overlay::render(int x, int y, int width, int height, const Layout& layout) {
     if (width <= 0 || height <= 0) {
         return;
     }
 
-    auto clamp = [](float v, float lo, float hi) { return std::min(hi, std::max(lo, v)); };
-    const float clear = clamp(getMonitorClearRadius(this->monitor), 0.0f, 5.0f);
-    const float gradient = clamp(getMonitorGradientWidth(this->monitor), 0.01f, 5.0f);
-    const float falloff = clamp(getMonitorFalloff(this->monitor), 0.1f, 8.0f);
-    const float roundness = clamp(getMonitorRoundness(this->monitor), 0.0f, 1.0f);
-    const float stretch = clamp(getMonitorStretch(this->monitor), 0.0f, 1.0f);
-
-    VignetteKey key = { x, y, width, height, maxAlpha, clear, gradient, falloff, roundness, stretch };
-    if (key == this->lastVignette) {
+    RenderKey key = { x, y, width, height, layout };
+    if (key == this->lastRender) {
         return; /* nothing changed, keep the current bitmap */
     }
+
+    auto toAlpha = [](float v, float maxValue) {
+        return (uint8_t) std::lround(std::min(maxValue, std::max(0.0f, v)) * 255.0f);
+    };
+
+    VignetteParams params = {};
+    /* whole-screen dim is capped (as in the original app) so the screen never goes
+    fully black; the gradient edges may, since the center stays visible. */
+    params.baseAlpha = toAlpha(layout.dim, 240.0f / 255.0f);
+    params.maxAlpha = toAlpha(layout.edgeDarkness, 1.0f);
+    params.clear = layout.clearRadius;
+    params.gradient = layout.gradientWidth;
+    params.falloff = layout.falloff;
+    params.roundness = layout.roundness;
+    params.stretch = layout.stretch;
 
     BITMAPINFO bmi = {};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -266,7 +250,6 @@ void Overlay::renderVignette(int x, int y, int width, int height, BYTE maxAlpha)
     if (bitmap && bits) {
         HGDIOBJ oldBitmap = SelectObject(memDc, bitmap);
 
-        VignetteParams params = { maxAlpha, clear, gradient, falloff, roundness, stretch };
         renderVignetteAlpha(width, height, params, static_cast<uint32_t*>(bits));
 
         POINT dst = { x, y };
@@ -278,7 +261,7 @@ void Overlay::renderVignette(int x, int y, int width, int height, BYTE maxAlpha)
         blend.AlphaFormat = AC_SRC_ALPHA;
 
         if (UpdateLayeredWindow(this->hwnd, screenDc, &dst, &size, memDc, &src, 0, &blend, ULW_ALPHA)) {
-            this->lastVignette = key;
+            this->lastRender = key;
         }
 
         SelectObject(memDc, oldBitmap);
@@ -313,17 +296,6 @@ LRESULT CALLBACK Overlay::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
     if (overlay != hwndToOverlay.end()) {
         switch (msg) {
-            case WM_PAINT: {
-                if (overlay->second->hwndIsVignette) {
-                    break; /* content is supplied by UpdateLayeredWindow */
-                }
-                PAINTSTRUCT ps;
-                HDC hdc = BeginPaint(hwnd, &ps);
-                FillRect(hdc, &ps.rcPaint, overlay->second->bgBrush);
-                EndPaint(hwnd, &ps);
-                return 0;
-            }
-
             case WM_TIMER: {
                 if (wParam == overlay->second->timerId) {
                     BringWindowToTop(hwnd);
