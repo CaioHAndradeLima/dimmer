@@ -41,6 +41,7 @@
 
 #include "Monitor.h"
 #include "Overlay.h"
+#include "SettingsWindow.h"
 #include "TrayMenu.h"
 #include "Util.h"
 
@@ -98,8 +99,10 @@ int CALLBACK wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR args, int showT
 
     MSG msg = {};
     while (GetMessage(&msg, nullptr, 0, 0)) {
-        TranslateMessage(&msg);
-        DispatchMessage(&msg);
+        if (!dimmer::handleSettingsWindowMessage(&msg)) {
+            TranslateMessage(&msg);
+            DispatchMessage(&msg);
+        }
     }
 
     dimmer::saveConfig();

@@ -90,7 +90,7 @@ namespace dimmer {
 
         size_t written = fwrite(str.c_str(), str.size(), 1, f);
         fclose(f);
-        return (written == str.size());
+        return (written == 1 || str.empty()); /* fwrite counts items, not bytes */
     }
 
     std::wstring getDataDirectory() {

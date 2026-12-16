@@ -1,6 +1,7 @@
 #include "SettingsWindow.h"
 #include "resource.h"
 #include <CommCtrl.h>
+#include <commdlg.h>
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -17,6 +18,8 @@ constexpr wchar_t className[] = L"DimmerSettingsClass";
 #define ID_TEMPERATURE_COMBO 104
 #define ID_RESET_BUTTON 105
 #define ID_CLOSE_BUTTON 106
+#define ID_PROFILE_EXPORT 107
+#define ID_PROFILE_IMPORT 108
 #define ID_SLIDER_BASE 200
 
 /* one row per slider: label + trackbar. slider positions are ints; get/set map
@@ -47,6 +50,7 @@ static HWND titleLabel = nullptr;
 static HWND profileCombo = nullptr;
 static HWND profileStatus = nullptr;
 static HWND temperatureCombo = nullptr;
+static HWND lastFocus = nullptr; /* control to return to when the window is re-activated */
 
 /* falloff exponent <-> slider: 100 = darkens very fast (0.25), 0 = very slow (4.0) */
 static float sliderToFalloff(int pos) { return std::pow(2.0f, (50 - pos) / 25.0f); }
@@ -130,6 +134,16 @@ static void updateProfileStatus() {
     SetWindowText(profileStatus, text.c_str());
 }
 
+/* restore / export / delete only make sense for a profile that exists */
+static void updateProfileButtons(const std::wstring& name) {
+    Layout layout;
+    const BOOL exists = getProfile(name, layout);
+    for (int id : { ID_PROFILE_LOAD, ID_PROFILE_DELETE, ID_PROFILE_EXPORT }) {
+        EnableWindow(GetDlgItem(window, id), exists);
+    }
+    EnableWindow(GetDlgItem(window, ID_PROFILE_SAVE), !name.empty());
+}
+
 static void fillProfileCombo(const std::wstring& select) {
     std::wstring typed = select.empty() ? getText(profileCombo) : select;
     SendMessage(profileCombo, CB_RESETCONTENT, 0, 0);
@@ -137,6 +151,7 @@ static void fillProfileCombo(const std::wstring& select) {
         SendMessage(profileCombo, CB_ADDSTRING, 0, (LPARAM) name.c_str());
     }
     SetWindowText(profileCombo, typed.c_str());
+    updateProfileButtons(typed);
 }
 
 static void syncFromConfig() {
@@ -210,6 +225,59 @@ static void onDeleteProfile() {
     }
 }
 
+static bool chooseFile(bool save, std::wstring& filename) {
+    wchar_t buffer[MAX_PATH * 4] = {};
+    if (save) {
+        std::wstring suggested = filename.substr(0, 100);
+        for (auto& c : suggested) {
+            if (c < 32 || wcschr(L"\\/:*?\"<>|", c)) c = L'_';
+        }
+        std::copy(suggested.begin(), suggested.end(), buffer);
+    }
+    OPENFILENAME ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = window;
+    ofn.lpstrFilter = L"dimmer profile (*.json)\0*.json\0all files\0*.*\0";
+    ofn.lpstrFile = buffer;
+    ofn.nMaxFile = MAX_PATH * 4;
+    ofn.lpstrDefExt = L"json";
+    ofn.Flags = OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST |
+        (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+    if (!(save ? GetSaveFileName(&ofn) : GetOpenFileName(&ofn))) {
+        return false;
+    }
+    filename = buffer;
+    return true;
+}
+
+static void onExportProfile() {
+    const std::wstring name = getText(profileCombo);
+    std::wstring filename = name;
+    if (chooseFile(true, filename) && !exportProfile(name, filename)) {
+        MessageBox(window, L"The file could not be written.", L"Export profile", MB_ICONERROR);
+    }
+}
+
+static void onImportProfile() {
+    std::wstring filename;
+    if (!chooseFile(false, filename)) {
+        return;
+    }
+    auto names = importProfiles(filename);
+    if (names.empty()) {
+        MessageBox(window, L"That file has no valid dimmer profiles in it.", L"Import profile", MB_ICONERROR);
+        return;
+    }
+    fillProfileCombo(names[0]);
+    updateProfileStatus();
+    std::wstring text = L"Imported:";
+    for (auto& name : names) {
+        text += L"\n    " + name;
+    }
+    text += L"\n\nPress Restore to apply the selected one.";
+    MessageBox(window, text.c_str(), L"Import profile", MB_ICONINFORMATION);
+}
+
 static LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_HSCROLL: {
@@ -236,6 +304,29 @@ static LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                 case ID_PROFILE_LOAD: onLoadProfile(); return 0;
                 case ID_PROFILE_SAVE: onSaveProfile(); return 0;
                 case ID_PROFILE_DELETE: onDeleteProfile(); return 0;
+                case ID_PROFILE_EXPORT: onExportProfile(); return 0;
+                case ID_PROFILE_IMPORT: onImportProfile(); return 0;
+                case ID_PROFILE_COMBO:
+                    if (code == CBN_EDITCHANGE) {
+                        updateProfileButtons(getText(profileCombo));
+                    }
+                    else if (code == CBN_SELCHANGE) {
+                        /* the edit box still has the old text at this point */
+                        int sel = (int) SendMessage(profileCombo, CB_GETCURSEL, 0, 0);
+                        if (sel >= 0) {
+                            std::wstring name(SendMessage(profileCombo, CB_GETLBTEXTLEN, sel, 0) + 1, L'\0');
+                            SendMessage(profileCombo, CB_GETLBTEXT, sel, (LPARAM) &name[0]);
+                            name.pop_back();
+                            updateProfileButtons(name);
+                        }
+                    }
+                    return 0;
+                case IDOK: /* enter: in the name box it saves, elsewhere it does nothing */
+                    if (GetParent(GetFocus()) == profileCombo) onSaveProfile();
+                    return 0;
+                case IDCANCEL: /* escape */
+                    DestroyWindow(hwnd);
+                    return 0;
                 case ID_TEMPERATURE_COMBO:
                     if (code == CBN_SELCHANGE) {
                         int sel = (int) SendMessage(temperatureCombo, CB_GETCURSEL, 0, 0);
@@ -262,6 +353,19 @@ static LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             break;
         }
 
+        case WM_ACTIVATE:
+            if (LOWORD(wParam) == WA_INACTIVE) {
+                HWND focus = GetFocus();
+                if (focus && IsChild(hwnd, focus)) lastFocus = focus;
+                return 0;
+            }
+            break;
+
+        case WM_SETFOCUS:
+            if (lastFocus && IsWindow(lastFocus)) SetFocus(lastFocus);
+            else if (profileCombo) SetFocus(profileCombo);
+            return 0;
+
         case WM_CTLCOLORSTATIC: {
             HDC dc = (HDC) wParam;
             SetBkMode(dc, TRANSPARENT);
@@ -270,6 +374,8 @@ static LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 
         case WM_DESTROY: {
             window = nullptr;
+            lastFocus = nullptr;
+            profileCombo = nullptr;
             sliderHwnds.clear();
             labelHwnds.clear();
             delete current;
@@ -291,6 +397,10 @@ static HWND createChild(const wchar_t* cls, const wchar_t* text, DWORD style,
 }
 
 namespace dimmer {
+    bool handleSettingsWindowMessage(MSG* msg) {
+        return window && IsDialogMessage(window, msg);
+    }
+
     void refreshSettingsWindow() {
         syncFromConfig();
     }
@@ -367,7 +477,9 @@ namespace dimmer {
         createChild(L"BUTTON", L"Restore", BS_PUSHBUTTON | WS_TABSTOP, margin + 230, 65, 74, 26, ID_PROFILE_LOAD);
         createChild(L"BUTTON", L"Save", BS_PUSHBUTTON | WS_TABSTOP, margin + 310, 65, 70, 26, ID_PROFILE_SAVE);
         createChild(L"BUTTON", L"Delete", BS_PUSHBUTTON | WS_TABSTOP, margin + 386, 65, 74, 26, ID_PROFILE_DELETE);
-        profileStatus = createChild(L"STATIC", L"", 0, margin, 98, contentW, 20, 0);
+        profileStatus = createChild(L"STATIC", L"", SS_ENDELLIPSIS, margin, 101, 300, 20, 0);
+        createChild(L"BUTTON", L"Export...", BS_PUSHBUTTON | WS_TABSTOP, margin + 310, 96, 70, 26, ID_PROFILE_EXPORT);
+        createChild(L"BUTTON", L"Import...", BS_PUSHBUTTON | WS_TABSTOP, margin + 386, 96, 74, 26, ID_PROFILE_IMPORT);
         createChild(L"STATIC", L"", SS_ETCHEDHORZ, margin, 132, contentW, 2, 0);
 
         /* sliders */
@@ -391,7 +503,7 @@ namespace dimmer {
 
         int by = clientH - 42;
         createChild(L"BUTTON", L"Reset gradient shape", BS_PUSHBUTTON | WS_TABSTOP, margin, by, 150, 28, ID_RESET_BUTTON);
-        createChild(L"BUTTON", L"Close", BS_DEFPUSHBUTTON | WS_TABSTOP, margin + contentW - 90, by, 90, 28, ID_CLOSE_BUTTON);
+        createChild(L"BUTTON", L"Close", BS_PUSHBUTTON | WS_TABSTOP, margin + contentW - 90, by, 90, 28, ID_CLOSE_BUTTON);
 
         fillProfileCombo(L"");
         syncFromConfig();

@@ -104,6 +104,12 @@ namespace dimmer {
     extern void saveProfile(const std::wstring& name, const Layout& layout);
     extern void deleteProfile(const std::wstring& name);
 
+    /* sharing: a small json file holding one or more profiles. importing never
+    overwrites; a different profile with the same name is added as "name (2)".
+    importProfiles returns the names it added (empty = not a valid file). */
+    extern bool exportProfile(const std::wstring& name, const std::wstring& filename);
+    extern std::vector<std::wstring> importProfiles(const std::wstring& filename);
+
     extern bool isMonitorEnabled(Monitor& monitor);
     extern void setMonitorEnabled(Monitor& monitor, bool enabled);
     extern bool isPollingEnabled();

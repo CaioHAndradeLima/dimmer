@@ -298,7 +298,10 @@ LRESULT CALLBACK Overlay::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         switch (msg) {
             case WM_TIMER: {
                 if (wParam == overlay->second->timerId) {
-                    BringWindowToTop(hwnd);
+                    /* not BringWindowToTop: that also activates the overlay, which
+                    steals keyboard focus from every other window on each tick. */
+                    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     return 0;
                 }
             }

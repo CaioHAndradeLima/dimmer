@@ -20,6 +20,7 @@ tray icon → pick a monitor →
 | control | what it does |
 |---|---|
 | **profile** box + **restore / save / delete** | pick a saved profile to restore or delete it, or type a new name and press save to store the current layout (saving under an existing name asks before overwriting) |
+| **export / import** | export writes the selected profile to a `.json` file you can share; import adds the profiles from such a file (it never overwrites yours) |
 | **brightness (whole screen)** | dims the entire screen evenly |
 | **edge darkness (round gradient)** | extra darkness at the edges. `0%` = gradient off (classic dimmer) |
 | **clear center size** | size of the untouched middle. `100%` = reaches the top/bottom edge |

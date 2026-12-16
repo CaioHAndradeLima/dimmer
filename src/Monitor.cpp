@@ -37,6 +37,7 @@
 #include <map>
 #include <memory>
 #include <cmath>
+#include <algorithm>
 #include "json.hpp"
 
 using namespace dimmer;
@@ -114,6 +115,22 @@ static Layout layoutFromJson(const json& j) {
     return l;
 }
 
+/* files shared by other people can contain anything; keep values usable */
+static Layout sanitize(Layout l) {
+    auto limit = [](float& v, float lo, float hi) { v = std::min(hi, std::max(lo, v)); };
+    limit(l.dim, 0.0f, 0.94f);
+    limit(l.edgeDarkness, 0.0f, 1.0f);
+    limit(l.clearRadius, 0.0f, 3.0f);
+    limit(l.gradientWidth, 0.01f, 3.0f);
+    limit(l.falloff, 0.25f, 4.0f);
+    limit(l.roundness, 0.0f, 1.0f);
+    limit(l.stretch, 0.0f, 1.0f);
+    if (l.temperature != -1) {
+        l.temperature = std::min(6000, std::max(4500, l.temperature));
+    }
+    return l;
+}
+
 namespace dimmer {
     bool Layout::approximately(const Layout& o) const {
         auto similar = [](float a, float b) { return std::fabs(a - b) < 0.006f; };
@@ -187,6 +204,50 @@ namespace dimmer {
     void deleteProfile(const std::wstring& name) {
         profiles.erase(name);
         saveConfig();
+    }
+
+    bool exportProfile(const std::wstring& name, const std::wstring& filename) {
+        Layout layout;
+        if (!getProfile(name, layout)) {
+            return false;
+        }
+        json j = { { "profiles", json::object() } };
+        j["profiles"][u16to8(name)] = layoutToJson(layout);
+        return stringToFile(filename, j.dump(2));
+    }
+
+    std::vector<std::wstring> importProfiles(const std::wstring& filename) {
+        std::map<std::wstring, Layout> incoming;
+        try {
+            json j = json::parse(fileToString(filename));
+            auto p = j.find("profiles");
+            if (p == j.end() || !p->is_object()) {
+                return {};
+            }
+            for (auto it = p->begin(); it != p->end(); ++it) {
+                std::wstring name = u8to16(it.key()).substr(0, 100);
+                if (!name.empty() && it.value().is_object()) {
+                    incoming[name] = sanitize(layoutFromJson(it.value()));
+                }
+            }
+        }
+        catch (...) {
+            return {}; /* all or nothing */
+        }
+
+        std::vector<std::wstring> added;
+        for (auto& it : incoming) {
+            std::wstring name = it.first;
+            for (int i = 2; profiles.count(name) && !profiles[name].approximately(it.second); i++) {
+                name = it.first + L" (" + std::to_wstring(i) + L")";
+            }
+            profiles[name] = it.second;
+            added.push_back(name);
+        }
+        if (!added.empty()) {
+            saveConfig();
+        }
+        return added;
     }
 
     bool isPollingEnabled() {
