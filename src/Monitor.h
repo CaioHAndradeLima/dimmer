@@ -79,10 +79,20 @@ namespace dimmer {
         float stretch = 0.5f;       /* 0 = true circle, 1 = stretched to the screen's aspect ratio */
         int temperature = -1;       /* color temperature in kelvin, -1 = default */
 
+        /* highlight: one area where the dimming is lifted, e.g. a game's minimap.
+        position and size are fractions of the screen, measured from the bottom-left. */
+        bool highlight = false;
+        float hlLight = 1.0f;       /* 1 = no dimming inside, 0 = same as around it */
+        float hlX = 0.01f, hlY = 0.02f, hlW = 0.16f, hlH = 0.22f;
+        float hlSoft = 0.04f;       /* fade around it, fraction of the short screen side */
+        float hlRoundness = 0.2f;   /* 0 = rectangle, 1 = circle/capsule */
+
         bool operator==(const Layout& o) const {
             return dim == o.dim && edgeDarkness == o.edgeDarkness && clearRadius == o.clearRadius &&
                 gradientWidth == o.gradientWidth && falloff == o.falloff && roundness == o.roundness &&
-                stretch == o.stretch && temperature == o.temperature;
+                stretch == o.stretch && temperature == o.temperature && highlight == o.highlight &&
+                hlLight == o.hlLight && hlX == o.hlX && hlY == o.hlY && hlW == o.hlW && hlH == o.hlH &&
+                hlSoft == o.hlSoft && hlRoundness == o.hlRoundness;
         }
 
         /* "same" within slider precision, used to tick the active profile */

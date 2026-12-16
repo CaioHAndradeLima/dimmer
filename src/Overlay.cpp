@@ -233,6 +233,13 @@ void Overlay::render(int x, int y, int width, int height, const Layout& layout) 
     params.falloff = layout.falloff;
     params.roundness = layout.roundness;
     params.stretch = layout.stretch;
+    params.hlLight = layout.highlight ? layout.hlLight : 0.0f;
+    params.hlX = layout.hlX;
+    params.hlY = layout.hlY;
+    params.hlW = layout.hlW;
+    params.hlH = layout.hlH;
+    params.hlSoft = layout.hlSoft;
+    params.hlRoundness = layout.hlRoundness;
 
     BITMAPINFO bmi = {};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);

@@ -73,7 +73,7 @@ static MonitorOptions& options(Monitor& monitor) {
 }
 
 static json layoutToJson(const Layout& l) {
-    return {
+    json j = {
         { "dim", l.dim },
         { "edgeDarkness", l.edgeDarkness },
         { "clearRadius", l.clearRadius },
@@ -83,6 +83,17 @@ static json layoutToJson(const Layout& l) {
         { "stretch", l.stretch },
         { "temperature", l.temperature },
     };
+    j["highlight"] = {
+        { "enabled", l.highlight },
+        { "light", l.hlLight },
+        { "x", l.hlX },
+        { "y", l.hlY },
+        { "width", l.hlW },
+        { "height", l.hlH },
+        { "softness", l.hlSoft },
+        { "roundness", l.hlRoundness },
+    };
+    return j;
 }
 
 static Layout layoutFromJson(const json& j) {
@@ -112,6 +123,18 @@ static Layout layoutFromJson(const json& j) {
     l.roundness = j.value<float>("roundness", d.roundness);
     l.stretch = j.value<float>("stretch", d.stretch);
     l.temperature = j.value<int>("temperature", d.temperature);
+
+    auto h = j.find("highlight");
+    if (h != j.end() && h->is_object()) {
+        l.highlight = h->value<bool>("enabled", d.highlight);
+        l.hlLight = h->value<float>("light", d.hlLight);
+        l.hlX = h->value<float>("x", d.hlX);
+        l.hlY = h->value<float>("y", d.hlY);
+        l.hlW = h->value<float>("width", d.hlW);
+        l.hlH = h->value<float>("height", d.hlH);
+        l.hlSoft = h->value<float>("softness", d.hlSoft);
+        l.hlRoundness = h->value<float>("roundness", d.hlRoundness);
+    }
     return l;
 }
 
@@ -125,6 +148,13 @@ static Layout sanitize(Layout l) {
     limit(l.falloff, 0.25f, 4.0f);
     limit(l.roundness, 0.0f, 1.0f);
     limit(l.stretch, 0.0f, 1.0f);
+    limit(l.hlLight, 0.0f, 1.0f);
+    limit(l.hlX, 0.0f, 1.0f);
+    limit(l.hlY, 0.0f, 1.0f);
+    limit(l.hlW, 0.01f, 1.0f);
+    limit(l.hlH, 0.01f, 1.0f);
+    limit(l.hlSoft, 0.0f, 0.3f);
+    limit(l.hlRoundness, 0.0f, 1.0f);
     if (l.temperature != -1) {
         l.temperature = std::min(6000, std::max(4500, l.temperature));
     }
@@ -137,7 +167,12 @@ namespace dimmer {
         return similar(dim, o.dim) && similar(edgeDarkness, o.edgeDarkness) &&
             similar(clearRadius, o.clearRadius) && similar(gradientWidth, o.gradientWidth) &&
             std::fabs(falloff - o.falloff) < 0.03f && similar(roundness, o.roundness) &&
-            similar(stretch, o.stretch) && temperature == o.temperature;
+            similar(stretch, o.stretch) && temperature == o.temperature &&
+            highlight == o.highlight && (!highlight || (
+                similar(hlLight, o.hlLight) && similar(hlSoft, o.hlSoft) && similar(hlRoundness, o.hlRoundness) &&
+                /* position sliders move in 0.1% steps */
+                std::fabs(hlX - o.hlX) < 0.0006f && std::fabs(hlY - o.hlY) < 0.0006f &&
+                std::fabs(hlW - o.hlW) < 0.0006f && std::fabs(hlH - o.hlH) < 0.0006f));
     }
 
     std::vector<Monitor> queryMonitors() {

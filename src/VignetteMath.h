@@ -17,6 +17,13 @@ namespace dimmer {
         float falloff;     /* curve exponent: <1 darkens fast, >1 darkens slowly */
         float roundness;   /* 1 = circle/ellipse, 0 = square/rectangle */
         float stretch;     /* 0 = true circle, 1 = stretched to the screen aspect ratio */
+
+        /* highlight: an area (e.g. a game's minimap) where the dimming is lifted.
+        x/y/w/h are fractions of the screen; x is from the left, y from the BOTTOM. */
+        float hlLight = 0.0f;     /* 0 = off, 1 = no dimming at all inside the area */
+        float hlX = 0.0f, hlY = 0.0f, hlW = 0.0f, hlH = 0.0f;
+        float hlSoft = 0.0f;      /* fade outside the area, fraction of the short screen side */
+        float hlRoundness = 0.0f; /* 0 = square corners, 1 = circle/capsule */
     };
 
     /* fills width*height premultiplied BGRA pixels (black, alpha varies), top-down rows */
@@ -99,6 +106,27 @@ namespace dimmer {
             }
         }
 
+        /* highlight area: rounded box, fully lit inside, smooth fade outside */
+        const float hlLight = clamp(v.hlLight, 0.0f, 1.0f);
+        const float hlHalfW = clamp(v.hlW, 0.0f, 1.0f) * width / 2.0f;
+        const float hlHalfH = clamp(v.hlH, 0.0f, 1.0f) * height / 2.0f;
+        const float hlCx = v.hlX * width + hlHalfW;
+        const float hlCy = height - v.hlY * height - hlHalfH;
+        const float hlCorner = clamp(v.hlRoundness, 0.0f, 1.0f) * std::min(hlHalfW, hlHalfH);
+        const float hlFade = std::max(1.0f, clamp(v.hlSoft, 0.0f, 1.0f) * std::min(width, height));
+        const bool hlOn = hlLight > 0.0f && hlHalfW > 0.0f && hlHalfH > 0.0f;
+
+        /* how much of the dimming to keep at this pixel, 1 = all of it */
+        auto keep = [&](int px, int py) {
+            const float qx = std::fabs(px + 0.5f - hlCx) - hlHalfW + hlCorner;
+            const float qy = std::fabs(py + 0.5f - hlCy) - hlHalfH + hlCorner;
+            const float ox = std::max(qx, 0.0f), oy = std::max(qy, 0.0f);
+            const float distance = std::sqrt(ox * ox + oy * oy) +
+                std::min(std::max(qx, qy), 0.0f) - hlCorner;
+            const float t = clamp(1.0f - distance / hlFade, 0.0f, 1.0f);
+            return 1.0f - hlLight * t * t * (3.0f - 2.0f * t);
+        };
+
         /* 4x4 ordered dither to hide 8-bit banding in the smooth gradient */
         static const float bayer[4][4] = {
             {  0,  8,  2, 10 },
@@ -110,8 +138,12 @@ namespace dimmer {
         for (int py = 0; py < height; py++) {
             const float* qrow = &quadrant[(size_t) std::min(py, height - 1 - py) * qw];
             uint32_t* row = pixels + (size_t) py * width;
+            const bool hlRow = hlOn && std::fabs(py + 0.5f - hlCy) < hlHalfH + hlFade;
             for (int px = 0; px < width; px++) {
                 float a = qrow[std::min(px, width - 1 - px)];
+                if (hlRow && std::fabs(px + 0.5f - hlCx) < hlHalfW + hlFade) {
+                    a *= keep(px, py);
+                }
                 uint32_t alpha = 0;
                 if (a > 0.0f) {
                     a += bayer[py & 3][px & 3] / 16.0f - 0.47f;

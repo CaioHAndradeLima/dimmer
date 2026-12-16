@@ -29,6 +29,9 @@ tray icon → pick a monitor →
 | **roundness** | `100%` = circle/ellipse … `0%` = square/rectangle |
 | **stretch to screen** | `0%` = perfect circle, `100%` = stretched to the full screen width |
 | **color temperature** | warm tint, from default to 4500k |
+| **highlight an area** | keeps one rectangle/circle of the screen bright while the rest stays dimmed, e.g. a game's minimap. set its light, position (from the bottom-left corner), size, soft edge and roundness. saved in the profile |
+
+**example, a profile for one game:** restore your normal profile, tick *highlight an area*, move it over the minimap, type a name such as `GTA VI` and press save. switch between the two from tray → monitor → profiles. the game must run in *borderless* / *windowed* mode; overlays can't draw over exclusive fullscreen.
 
 everything (current layouts + profiles) is saved in `%APPDATA%\dimmer\config.json`. a profile is not tied to a monitor, so you can restore it onto any of them. configs from older versions are converted automatically.
 

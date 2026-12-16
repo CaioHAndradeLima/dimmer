@@ -20,6 +20,7 @@ constexpr wchar_t className[] = L"DimmerSettingsClass";
 #define ID_CLOSE_BUTTON 106
 #define ID_PROFILE_EXPORT 107
 #define ID_PROFILE_IMPORT 108
+#define ID_HIGHLIGHT_CHECK 109
 #define ID_SLIDER_BASE 200
 
 /* one row per slider: label + trackbar. slider positions are ints; get/set map
@@ -50,6 +51,7 @@ static HWND titleLabel = nullptr;
 static HWND profileCombo = nullptr;
 static HWND profileStatus = nullptr;
 static HWND temperatureCombo = nullptr;
+static HWND highlightCheck = nullptr;
 static HWND lastFocus = nullptr; /* control to return to when the window is re-activated */
 
 /* falloff exponent <-> slider: 100 = darkens very fast (0.25), 0 = very slow (4.0) */
@@ -57,6 +59,11 @@ static float sliderToFalloff(int pos) { return std::pow(2.0f, (50 - pos) / 25.0f
 static int falloffToSlider(float f) { return (int) std::lround(50 - 25.0f * std::log2(std::max(0.01f, f))); }
 static int pct(float f) { return (int) std::lround(f * 100.0f); }
 static std::wstring percentText(int v) { return std::to_wstring(v) + L"%"; }
+
+static int permille(float f) { return (int) std::lround(f * 1000.0f); }
+static std::wstring permilleText(int v) {
+    return std::to_wstring(v / 10) + L"." + std::to_wstring(v % 10) + L"%";
+}
 
 static const SliderDef sliders[] = {
     { L"Brightness (whole screen)", L"dims the entire screen evenly", 6, 100,
@@ -91,7 +98,38 @@ static const SliderDef sliders[] = {
       [](const Layout& l) { return pct(l.stretch); },
       [](Layout& l, int v) { l.stretch = v / 100.0f; },
       percentText },
+
+    /* second column: the highlight area */
+    { L"Light in the area", L"100% = no dimming there, 0% = same as around it", 0, 100,
+      [](const Layout& l) { return pct(l.hlLight); },
+      [](Layout& l, int v) { l.hlLight = v / 100.0f; },
+      percentText },
+    { L"Distance from the left", L"arrow keys move it in small steps", 0, 1000,
+      [](const Layout& l) { return permille(l.hlX); },
+      [](Layout& l, int v) { l.hlX = v / 1000.0f; },
+      permilleText },
+    { L"Distance from the bottom", L"arrow keys move it in small steps", 0, 1000,
+      [](const Layout& l) { return permille(l.hlY); },
+      [](Layout& l, int v) { l.hlY = v / 1000.0f; },
+      permilleText },
+    { L"Width", L"part of the screen's width", 10, 1000,
+      [](const Layout& l) { return permille(l.hlW); },
+      [](Layout& l, int v) { l.hlW = v / 1000.0f; },
+      permilleText },
+    { L"Height", L"part of the screen's height", 10, 1000,
+      [](const Layout& l) { return permille(l.hlH); },
+      [](Layout& l, int v) { l.hlH = v / 1000.0f; },
+      permilleText },
+    { L"Soft edge", L"how gradually it blends into the dark part around it", 0, 30,
+      [](const Layout& l) { return pct(l.hlSoft); },
+      [](Layout& l, int v) { l.hlSoft = v / 100.0f; },
+      percentText },
+    { L"Corner roundness", L"0% = rectangle, 100% = circle (if width and height match)", 0, 100,
+      [](const Layout& l) { return pct(l.hlRoundness); },
+      [](Layout& l, int v) { l.hlRoundness = v / 100.0f; },
+      percentText },
 };
+constexpr int rowsPerColumn = 7;
 constexpr int sliderCount = sizeof(sliders) / sizeof(sliders[0]);
 
 static void notifyChanged() {
@@ -164,7 +202,12 @@ static void syncFromConfig() {
     for (int i = 0; i < sliderCount; i++) {
         SendMessage(sliderHwnds[i], TBM_SETPOS, TRUE, sliders[i].get(layout));
         updateLabel(i);
+        if (i >= rowsPerColumn) {
+            EnableWindow(sliderHwnds[i], layout.highlight);
+            EnableWindow(labelHwnds[i], layout.highlight);
+        }
     }
+    SendMessage(highlightCheck, BM_SETCHECK, layout.highlight ? BST_CHECKED : BST_UNCHECKED, 0);
 
     int tempIndex = 0;
     for (int i = 0; i < temperatureCount; i++) {
@@ -337,13 +380,22 @@ static LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                         }
                     }
                     return 0;
+                case ID_HIGHLIGHT_CHECK: {
+                    Layout layout = getMonitorLayout(*current);
+                    layout.highlight = SendMessage(highlightCheck, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                    applyLayout(layout);
+                    return 0;
+                }
                 case ID_RESET_BUTTON: {
-                    /* reset the gradient shape, keep brightness and temperature */
-                    Layout layout = getMonitorLayout(*current), d;
-                    d.dim = layout.dim;
-                    d.temperature = layout.temperature;
-                    d.edgeDarkness = layout.edgeDarkness;
-                    applyLayout(d);
+                    /* reset the gradient shape, keep everything else */
+                    Layout layout = getMonitorLayout(*current);
+                    const Layout d;
+                    layout.clearRadius = d.clearRadius;
+                    layout.gradientWidth = d.gradientWidth;
+                    layout.falloff = d.falloff;
+                    layout.roundness = d.roundness;
+                    layout.stretch = d.stretch;
+                    applyLayout(layout);
                     return 0;
                 }
                 case ID_CLOSE_BUTTON:
@@ -451,10 +503,12 @@ namespace dimmer {
         const int contentW = 460;
         const int rowH = 66;
         const int slidersTop = 150;
-        const int tempTop = slidersTop + rowH * sliderCount + 4;
+        const int tempTop = slidersTop + rowH * rowsPerColumn + 4;
+        const int columnGap = 32;
+        const int column2 = margin + contentW + columnGap;
         const int clientH = tempTop + 40 + 50;
 
-        RECT rc = { 0, 0, contentW + margin * 2, clientH };
+        RECT rc = { 0, 0, column2 + contentW + margin, clientH };
         const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         AdjustWindowRectEx(&rc, style, FALSE, WS_EX_TOPMOST);
 
@@ -465,7 +519,7 @@ namespace dimmer {
 
         window = CreateWindowEx(
             WS_EX_TOPMOST, className, L"dimmer - layout & profiles", style,
-            work.right - w - 24, std::max((int) work.top, (int) work.bottom - h - 24), w, h,
+            std::max((int) work.left, (int) work.right - w - 24), std::max((int) work.top, (int) work.bottom - h - 24), w, h,
             nullptr, nullptr, instance, nullptr);
 
         titleLabel = createChild(L"STATIC", L"", 0, margin, 12, contentW, 20, 0, boldFont);
@@ -482,14 +536,25 @@ namespace dimmer {
         createChild(L"BUTTON", L"Import...", BS_PUSHBUTTON | WS_TABSTOP, margin + 386, 96, 74, 26, ID_PROFILE_IMPORT);
         createChild(L"STATIC", L"", SS_ETCHEDHORZ, margin, 132, contentW, 2, 0);
 
+        /* highlight area (second column) */
+        createChild(L"STATIC", L"Highlight area", 0, column2, 12, contentW, 20, 0, boldFont);
+        createChild(L"STATIC",
+            L"Keeps one part of the screen bright while the rest stays dimmed, for example "
+            L"a game's minimap. It is saved in the profile with everything else.",
+            0, column2, 44, contentW, 36, 0);
+        highlightCheck = createChild(L"BUTTON", L"Highlight an area of the screen", BS_AUTOCHECKBOX | WS_TABSTOP,
+            column2, 98, contentW, 22, ID_HIGHLIGHT_CHECK);
+        createChild(L"STATIC", L"", SS_ETCHEDHORZ, column2, 132, contentW, 2, 0);
+
         /* sliders */
         for (int i = 0; i < sliderCount; i++) {
-            int y = slidersTop + i * rowH;
-            labelHwnds.push_back(createChild(L"STATIC", L"", 0, margin, y, contentW, 34, 0));
+            int x = (i < rowsPerColumn) ? margin : column2;
+            int y = slidersTop + (i % rowsPerColumn) * rowH;
+            labelHwnds.push_back(createChild(L"STATIC", L"", 0, x, y, contentW, 34, 0));
             HWND tb = createChild(TRACKBAR_CLASS, L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                margin - 4, y + 34, contentW + 8, 28, ID_SLIDER_BASE + i);
+                x - 4, y + 34, contentW + 8, 28, ID_SLIDER_BASE + i);
             SendMessage(tb, TBM_SETRANGE, TRUE, MAKELPARAM(sliders[i].min, sliders[i].max));
-            SendMessage(tb, TBM_SETPAGESIZE, 0, 10);
+            SendMessage(tb, TBM_SETPAGESIZE, 0, std::max(1, (sliders[i].max - sliders[i].min) / 20));
             sliderHwnds.push_back(tb);
         }
 

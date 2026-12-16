@@ -233,6 +233,30 @@ def run(poll):
         monitor = next(iter(config()["monitors"].values()))
         check(abs(monitor["dim"] - saved["dim"]) < 0.001, tag + ": Restore applies the profile")
 
+        # highlight area: the overlay must get lighter there and nowhere else
+        from PIL import ImageGrab
+
+        def grab(x, y):
+            time.sleep(0.5)
+            return sum(ImageGrab.grab(include_layered_windows=True).getpixel((x, y))[:3])
+
+        sw, sh = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+        inside, outside = (int(sw * 0.05), int(sh * 0.97)), (int(sw * 0.3), int(sh * 0.97))
+        before = grab(*inside), grab(*outside)
+        click_window(button("Highlight an area of the screen"))
+        after = grab(*inside), grab(*outside)
+        print("      pixel sums inside/outside: before %s, after %s" % (before, after))
+        check(after[0] > before[0] * 1.2, tag + ": highlight lifts the dimming inside the area")
+        check(abs(after[1] - before[1]) <= 12, tag + ": highlight leaves the rest alone")
+        click_window(edit)
+        key(0x23)
+        type_text(" map")
+        key(0x0D)
+        check(profiles().get("GTA VI map", {}).get("highlight", {}).get("enabled") is True
+              and not profiles()["GTA VI"]["highlight"]["enabled"],
+              tag + ": highlight is saved in its own profile")
+        shot("highlight-%d" % poll)
+
         # a broken file must be refused, not crash
         bad = os.path.join(appdata, "bad.json")
         with open(bad, "w") as f:

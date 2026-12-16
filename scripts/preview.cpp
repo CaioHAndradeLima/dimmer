@@ -1,7 +1,8 @@
 // Renders the round-gradient overlay to a PGM image so you can preview
 // settings without Windows. Uses the exact same code as the app.
 //   c++ -std=c++17 -O2 -Isrc scripts/preview.cpp -o build/preview
-//   build/preview out.pgm [width height edgeDarkness clear gradient falloff roundness stretch wholeScreenDim]
+//   build/preview out.pgm [width height edgeDarkness clear gradient falloff roundness stretch wholeScreenDim
+//                  highlightLight hlX hlY hlW hlH hlSoft hlRoundness]
 #include "VignetteMath.h"
 #include <cstdio>
 #include <cstdlib>
@@ -20,6 +21,8 @@ int main(int argc, char** argv) {
         argc > 8 ? (float) atof(argv[8]) : 1.0f,
         argc > 9 ? (float) atof(argv[9]) : 0.5f,
     };
+    float* hl[] = { &v.hlLight, &v.hlX, &v.hlY, &v.hlW, &v.hlH, &v.hlSoft, &v.hlRoundness };
+    for (int i = 0; i < 7 && argc > 11 + i; i++) *hl[i] = (float) atof(argv[11 + i]);
     std::vector<uint32_t> px((size_t) w * h);
     auto t0 = std::chrono::steady_clock::now();
     dimmer::renderVignetteAlpha(w, h, v, px.data());
