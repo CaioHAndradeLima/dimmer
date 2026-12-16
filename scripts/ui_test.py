@@ -172,11 +172,23 @@ def run(poll):
             check(False, tag + ": has Export/Import buttons")
             return
 
+        def find_dialog():
+            """dimmer's own visible dialog; other processes have hidden ones"""
+            h = None
+            while True:
+                h = u.FindWindowExW(None, h, "#32770", None)
+                if not h:
+                    return None
+                pid = W.DWORD()
+                u.GetWindowThreadProcessId(W.HWND(h), C.byref(pid))
+                if pid.value == proc.pid and u.IsWindowVisible(W.HWND(h)):
+                    return h
+
         def dialog():
-            return wait(lambda: u.FindWindowW("#32770", None))
+            return wait(find_dialog)
 
         def no_dialog():
-            return wait(lambda: not u.FindWindowW("#32770", None))
+            return wait(lambda: not find_dialog())
 
         def file_dialog(path):
             check(bool(dialog()), tag + ": file dialog opens")
@@ -187,7 +199,7 @@ def run(poll):
 
         def settled():
             time.sleep(0.5)
-            if u.FindWindowW("#32770", None):
+            if find_dialog():
                 key(0x0D)
             check(bool(no_dialog()), tag + ": dialogs closed")
 
