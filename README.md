@@ -8,30 +8,38 @@ the app works by applying a semi-transparent overlay on top of all other running
 
 **dimmer** is also has very basic support for adjusting color temperature -- you can select 4000, 4500, 5000, 5500, or 6000 kelvin emulation. just like brightness, temperature can be changed on a per-monitor basis. 
 
-# layouts & profiles (added in this fork)
+# layers & profiles (added in this fork)
 
-each monitor has one **layout** that combines whole-screen brightness, a centered **round gradient** (clear in the middle, darker toward the edges, works well on ultrawide screens) and color temperature. the two dims stack: brightness dims everything evenly, and the gradient adds extra darkness toward the edges.
+each monitor has one **layout**: a stack of **layers** plus a color temperature. the bottom layer is the whole screen. every other layer covers an area that you draw on the screen, like a screenshot selection. each layer has its own full settings, and inside its area it *replaces* the look of the layers below, so it can be lighter or darker than its surroundings.
 
 tray icon → pick a monitor →
 - **layout & profiles...** opens the layout window (changes apply live while you drag)
 - **profiles** restores a saved profile onto that monitor (✓ = the profile the monitor currently matches)
-- **brightness** / **temperature** are quick presets, same as the original app
+- **brightness** (of the whole-screen layer) / **temperature** are quick presets, same as the original app
 
 | control | what it does |
 |---|---|
-| **profile** box + **restore / save / delete** | pick a saved profile to restore or delete it, or type a new name and press save to store the current layout (saving under an existing name asks before overwriting) |
+| **profile** box + **restore / save / delete** | pick a saved profile to restore or delete it, or type a new name and press save. a profile stores all the layers (saving under an existing name asks before overwriting) |
 | **export / import** | export writes the selected profile to a `.json` file you can share; import adds the profiles from such a file (it never overwrites yours) |
-| **brightness (whole screen)** | dims the entire screen evenly |
-| **edge darkness (round gradient)** | extra darkness at the edges. `0%` = gradient off (classic dimmer) |
-| **clear center size** | size of the untouched middle. `100%` = reaches the top/bottom edge |
+| **add area / change area** | draw or adjust a layer's area: drag to draw, drag the edges or the inside to adjust, arrow keys move by 1 pixel (with shift: resize), enter or double-click = done, esc = cancel. dimming is off meanwhile so you can see dark parts |
+| **duplicate / delete / move up / move down / name / visible** | manage the layers. the top one wins where they overlap |
+| **color temperature** | warm tint, from default to 4500k. applies to the whole monitor |
+
+settings of each layer:
+
+| control | what it does |
+|---|---|
+| **brightness** | dims the whole layer evenly |
+| **edge darkness** | extra darkness toward the layer's edges (round gradient). `0%` = gradient off |
+| **clear center size** | size of the untouched middle. `100%` = reaches the closest edges |
 | **gradient width** | how far the fade stretches. small = hard edge, large = very soft |
 | **how fast it gets dark** | the curve inside the fade. left = stays light longer, right = darkens quickly |
-| **roundness** | `100%` = circle/ellipse … `0%` = square/rectangle |
-| **stretch to screen** | `0%` = perfect circle, `100%` = stretched to the full screen width |
-| **color temperature** | warm tint, from default to 4500k |
-| **highlight an area** | keeps one rectangle/circle of the screen bright while the rest stays dimmed, e.g. a game's minimap. set its light, position (from the bottom-left corner), size, soft edge and roundness. saved in the profile |
+| **gradient roundness** | `100%` = circle/ellipse … `0%` = square/rectangle |
+| **gradient stretch** | `0%` = perfect circle, `100%` = stretched to the layer's shape |
+| **area corners** | `0%` = square corners, `100%` = circle/capsule (not for the whole screen) |
+| **area soft edge** | how gradually the area blends into its surroundings (not for the whole screen) |
 
-**example, a profile for one game:** restore your normal profile, tick *highlight an area*, move it over the minimap, type a name such as `GTA VI` and press save. switch between the two from tray → monitor → profiles. the game must run in *borderless* / *windowed* mode; overlays can't draw over exclusive fullscreen.
+**example, a profile for one game:** restore your normal profile, press *add area*, draw a box around the minimap, press enter, type a name such as `GTA VI` in the profile box and press save. switch between the two from tray → monitor → profiles. run the game in *borderless* / *windowed* mode; overlays may not show over exclusive fullscreen.
 
 everything (current layouts + profiles) is saved in `%APPDATA%\dimmer\config.json`. a profile is not tied to a monitor, so you can restore it onto any of them. configs from older versions are converted automatically.
 
