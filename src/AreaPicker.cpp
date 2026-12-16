@@ -16,7 +16,7 @@ constexpr uint32_t INSIDE = 0x01000000; /* looks clear, but alpha 0 would let cl
 constexpr uint32_t WHITE = 0xFFFFFFFF;
 constexpr uint32_t BLUE = 0xFF2080F0;
 constexpr int GRIP = 10;   /* how close to an edge counts as grabbing it */
-constexpr int HANDLE = 5;  /* half size of the drawn handles */
+constexpr int HANDLE_SIZE = 5;  /* half size of the drawn handles */
 constexpr int MIN_SIZE = 8;
 
 enum { LEFT = 1, RIGHT = 2, TOP = 4, BOTTOM = 8, MOVE = 16, DRAW = 32 };
@@ -59,7 +59,7 @@ static void paint() {
 
     /* erase what was there, then draw the selection */
     fillAround(picker->hintDrawn, 0, SHADE);
-    fillAround(picker->drawn, HANDLE + 2, SHADE);
+    fillAround(picker->drawn, HANDLE_SIZE + 2, SHADE);
 
     const RECT& s = picker->sel;
     if (!IsRectEmpty(&s)) {
@@ -71,8 +71,8 @@ static void paint() {
         for (int i = 0; i < 9; i++) {
             if (i == 4) continue;
             const RECT h = { xs[i % 3], ys[i / 3], xs[i % 3], ys[i / 3] };
-            fillAround(h, HANDLE, WHITE);
-            fillAround(h, HANDLE - 1, BLUE);
+            fillAround(h, HANDLE_SIZE, WHITE);
+            fillAround(h, HANDLE_SIZE - 1, BLUE);
         }
     }
     picker->drawn = s;
