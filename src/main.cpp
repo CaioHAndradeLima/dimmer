@@ -78,6 +78,12 @@ static void updateOverlays(HINSTANCE instance) {
 }
 
 int CALLBACK wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR args, int showType) {
+    /* a second copy would dim everything twice. windows frees this when we exit. */
+    CreateMutex(nullptr, FALSE, L"dimmer-single-instance");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        return 0;
+    }
+
     InitCommonControlsEx(nullptr);
 
     dimmer::loadConfig();

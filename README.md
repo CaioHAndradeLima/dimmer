@@ -59,7 +59,13 @@ it works like this:
 
 # installation
 
-download, unzip, and run! no installation or additional runtimes required.
+download `dimmer-setup.exe` from the [releases page](https://github.com/CaioHAndradeLima/dimmer/releases) and run it. to update, do the same with the newer one: it closes the running dimmer, replaces it and keeps your profiles. no administrator rights needed.
+
+windows may warn about an unknown publisher because the file isn't signed: *more info* → *run anyway*.
+
+prefer no installer? `dimmer-portable.zip` has just the program: exit dimmer, unzip and run.
+
+to publish a new version: change `version` in `src/TrayMenu.cpp`, then push a matching tag (`git tag v0.8 && git push origin v0.8`). github builds, tests and publishes it.
 
 # license
 
