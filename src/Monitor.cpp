@@ -35,27 +35,21 @@
 #include "Monitor.h"
 #include "Util.h"
 #include <map>
+#include <memory>
+#include <cmath>
+#include <algorithm>
 #include "json.hpp"
 
 using namespace dimmer;
 using namespace nlohmann;
 
-constexpr float DEFAULT_OPACITY = 0.3f;
-constexpr int DEFAULT_TEMPERATURE = -1;
-
 struct MonitorOptions {
-    float opacity;
-    int temperature;
-    bool enabled;
-
-    MonitorOptions() {
-        this->opacity = DEFAULT_OPACITY;
-        this->temperature = DEFAULT_TEMPERATURE;
-        this->enabled = true;
-    }
+    Layout layout;
+    bool enabled = true;
 };
 
 static std::map<std::wstring, std::shared_ptr<MonitorOptions>> monitorOptions;
+static std::map<std::wstring, Layout> profiles;
 static bool pollingEnabled = false;
 static bool globalEnabled = true;
 
@@ -78,7 +72,74 @@ static MonitorOptions& options(Monitor& monitor) {
     return *monitorOptions[id];
 }
 
+static json layoutToJson(const Layout& l) {
+    return {
+        { "dim", l.dim },
+        { "edgeDarkness", l.edgeDarkness },
+        { "clearRadius", l.clearRadius },
+        { "gradientWidth", l.gradientWidth },
+        { "falloff", l.falloff },
+        { "roundness", l.roundness },
+        { "stretch", l.stretch },
+        { "temperature", l.temperature },
+    };
+}
+
+static Layout layoutFromJson(const json& j) {
+    Layout d, l;
+
+    if (j.find("dim") == j.end() && j.find("opacity") != j.end()) {
+        /* config from an older version: "opacity" + "shape". shape 1 meant the
+        opacity was the gradient's edge darkness, otherwise a whole-screen dim. */
+        float opacity = j.value<float>("opacity", d.dim);
+        if (j.value<int>("shape", 0) != 0) {
+            l.dim = 0.0f;
+            l.edgeDarkness = opacity;
+        }
+        else {
+            l.dim = opacity;
+            l.edgeDarkness = 0.0f;
+        }
+    }
+    else {
+        l.dim = j.value<float>("dim", d.dim);
+        l.edgeDarkness = j.value<float>("edgeDarkness", d.edgeDarkness);
+    }
+
+    l.clearRadius = j.value<float>("clearRadius", d.clearRadius);
+    l.gradientWidth = j.value<float>("gradientWidth", d.gradientWidth);
+    l.falloff = j.value<float>("falloff", d.falloff);
+    l.roundness = j.value<float>("roundness", d.roundness);
+    l.stretch = j.value<float>("stretch", d.stretch);
+    l.temperature = j.value<int>("temperature", d.temperature);
+    return l;
+}
+
+/* files shared by other people can contain anything; keep values usable */
+static Layout sanitize(Layout l) {
+    auto limit = [](float& v, float lo, float hi) { v = std::min(hi, std::max(lo, v)); };
+    limit(l.dim, 0.0f, 0.94f);
+    limit(l.edgeDarkness, 0.0f, 1.0f);
+    limit(l.clearRadius, 0.0f, 3.0f);
+    limit(l.gradientWidth, 0.01f, 3.0f);
+    limit(l.falloff, 0.25f, 4.0f);
+    limit(l.roundness, 0.0f, 1.0f);
+    limit(l.stretch, 0.0f, 1.0f);
+    if (l.temperature != -1) {
+        l.temperature = std::min(6000, std::max(4500, l.temperature));
+    }
+    return l;
+}
+
 namespace dimmer {
+    bool Layout::approximately(const Layout& o) const {
+        auto similar = [](float a, float b) { return std::fabs(a - b) < 0.006f; };
+        return similar(dim, o.dim) && similar(edgeDarkness, o.edgeDarkness) &&
+            similar(clearRadius, o.clearRadius) && similar(gradientWidth, o.gradientWidth) &&
+            std::fabs(falloff - o.falloff) < 0.03f && similar(roundness, o.roundness) &&
+            similar(stretch, o.stretch) && temperature == o.temperature;
+    }
+
     std::vector<Monitor> queryMonitors() {
         std::vector<Monitor> result;
 
@@ -91,22 +152,102 @@ namespace dimmer {
         return result;
     }
 
+    Layout getMonitorLayout(Monitor& monitor) {
+        return options(monitor).layout;
+    }
+
+    void setMonitorLayout(Monitor& monitor, const Layout& layout) {
+        options(monitor).layout = layout;
+        saveConfig();
+    }
+
     float getMonitorOpacity(Monitor& monitor) {
-        return options(monitor).opacity;
+        return options(monitor).layout.dim;
     }
 
     void setMonitorOpacity(Monitor& monitor, float opacity) {
-        options(monitor).opacity = opacity;
+        options(monitor).layout.dim = opacity;
         saveConfig();
     }
 
     int getMonitorTemperature(Monitor& monitor) {
-        return options(monitor).temperature;
+        return options(monitor).layout.temperature;
     }
 
     void setMonitorTemperature(Monitor& monitor, int temperature) {
-        options(monitor).temperature = temperature;
+        options(monitor).layout.temperature = temperature;
         saveConfig();
+    }
+
+    std::vector<std::wstring> listProfiles() {
+        std::vector<std::wstring> names;
+        for (auto& it : profiles) {
+            names.push_back(it.first);
+        }
+        return names;
+    }
+
+    bool getProfile(const std::wstring& name, Layout& out) {
+        auto it = profiles.find(name);
+        if (it == profiles.end()) {
+            return false;
+        }
+        out = it->second;
+        return true;
+    }
+
+    void saveProfile(const std::wstring& name, const Layout& layout) {
+        profiles[name] = layout;
+        saveConfig();
+    }
+
+    void deleteProfile(const std::wstring& name) {
+        profiles.erase(name);
+        saveConfig();
+    }
+
+    bool exportProfile(const std::wstring& name, const std::wstring& filename) {
+        Layout layout;
+        if (!getProfile(name, layout)) {
+            return false;
+        }
+        json j = { { "profiles", json::object() } };
+        j["profiles"][u16to8(name)] = layoutToJson(layout);
+        return stringToFile(filename, j.dump(2));
+    }
+
+    std::vector<std::wstring> importProfiles(const std::wstring& filename) {
+        std::map<std::wstring, Layout> incoming;
+        try {
+            json j = json::parse(fileToString(filename));
+            auto p = j.find("profiles");
+            if (p == j.end() || !p->is_object()) {
+                return {};
+            }
+            for (auto it = p->begin(); it != p->end(); ++it) {
+                std::wstring name = u8to16(it.key()).substr(0, 100);
+                if (!name.empty() && it.value().is_object()) {
+                    incoming[name] = sanitize(layoutFromJson(it.value()));
+                }
+            }
+        }
+        catch (...) {
+            return {}; /* all or nothing */
+        }
+
+        std::vector<std::wstring> added;
+        for (auto& it : incoming) {
+            std::wstring name = it.first;
+            for (int i = 2; profiles.count(name) && !profiles[name].approximately(it.second); i++) {
+                name = it.first + L" (" + std::to_wstring(i) + L")";
+            }
+            profiles[name] = it.second;
+            added.push_back(name);
+        }
+        if (!added.empty()) {
+            saveConfig();
+        }
+        return added;
     }
 
     bool isPollingEnabled() {
@@ -145,13 +286,17 @@ namespace dimmer {
             auto m = j.find("monitors");
             if (m != j.end()) {
                 for (auto it = (*m).begin(); it != (*m).end(); ++it) {
-                    auto key = u8to16(it.key());
-                    auto value = it.value();
                     auto options = std::make_shared<MonitorOptions>();
-                    options->opacity = value.value<float>("opacity", DEFAULT_OPACITY);
-                    options->temperature = value.value<int>("temperature", DEFAULT_TEMPERATURE);
-                    options->enabled = value.value<bool>("enabled", true);
-                    monitorOptions[key] = options;
+                    options->layout = layoutFromJson(it.value());
+                    options->enabled = it.value().value<bool>("enabled", true);
+                    monitorOptions[u8to16(it.key())] = options;
+                }
+            }
+
+            auto p = j.find("profiles");
+            if (p != j.end()) {
+                for (auto it = (*p).begin(); it != (*p).end(); ++it) {
+                    profiles[u8to16(it.key())] = layoutFromJson(it.value());
                 }
             }
 
@@ -167,16 +312,19 @@ namespace dimmer {
     }
 
     void saveConfig() {
-        json j = { { "monitors", { } } };
+        json j = { { "monitors", json::object() }, { "profiles", json::object() } };
         json& m = j["monitors"];
 
         auto monitors = queryMonitors();
         for (auto monitor : monitors) {
-            m[u16to8(monitor.getId())] = {
-                { "opacity", getMonitorOpacity(monitor) },
-                { "temperature", getMonitorTemperature(monitor) },
-                { "enabled", isMonitorEnabled(monitor) }
-            };
+            json entry = layoutToJson(getMonitorLayout(monitor));
+            entry["enabled"] = isMonitorEnabled(monitor);
+            m[u16to8(monitor.getId())] = entry;
+        }
+
+        json& p = j["profiles"];
+        for (auto& it : profiles) {
+            p[u16to8(it.first)] = layoutToJson(it.second);
         }
 
         j["general"] = {

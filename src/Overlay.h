@@ -54,11 +54,21 @@ namespace dimmer {
             void updateColorTemperature();
             void disableBrigthnessOverlay();
             void updateBrightnessOverlay();
+            void render(int x, int y, int width, int height, const Layout& layout);
 
             Monitor monitor;
             HINSTANCE instance;
-            HBRUSH bgBrush;
             UINT_PTR timerId;
             HWND hwnd;
+
+            /* what was last drawn, so we only redraw when something changed */
+            struct RenderKey {
+                int x, y, width, height;
+                Layout layout;
+                bool operator==(const RenderKey& o) const {
+                    return x == o.x && y == o.y && width == o.width && height == o.height &&
+                        layout == o.layout;
+                }
+            } lastRender;
     };
 }

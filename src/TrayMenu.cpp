@@ -34,6 +34,7 @@
 
 #include "TrayMenu.h"
 #include "Monitor.h"
+#include "SettingsWindow.h"
 #include "resource.h"
 #include <Commdlg.h>
 #include <CommCtrl.h>
@@ -41,6 +42,8 @@
 #include <map>
 #include <memory>
 #include <algorithm>
+#include <cmath>
+#include <string>
 
 using namespace dimmer;
 
@@ -58,7 +61,13 @@ using namespace dimmer;
 #define MENU_ID_5500K (MENU_ID_MONITOR_USER + 4)
 #define MENU_ID_6000K (MENU_ID_MONITOR_USER + 5)
 
-constexpr wchar_t version[] = L"v0.3";
+/* per-monitor gradient options. ids are (monitor base) + value, all below 1000 */
+#define MENU_ID_SETTINGS 201
+#define MENU_ID_PROFILE_BASE 300   /* 300 + profile index (up to 600 profiles) */
+#define MENU_ID_PROFILE_MAX 899
+
+
+constexpr wchar_t version[] = L"v0.5";
 constexpr wchar_t className[] = L"DimmerTrayMenuClass";
 constexpr wchar_t windowTitle[] = L"DimmerTrayMenuWindow";
 constexpr int offscreen = -32000;
@@ -121,8 +130,25 @@ static HMENU createMenu(HWND hwnd) {
         AppendMenu(tempMenu, checked(currentTemp, 5500), baseId + MENU_ID_5500K, L"5500k");
         AppendMenu(tempMenu, checked(currentTemp, 6000), baseId + MENU_ID_6000K, L"6000k");
 
-        /* brightness, temperature popup */
+        /* per-monitor popup */
         HMENU brightTempMenu = CreatePopupMenu();
+        /* "profiles" submenu: restore a saved layout onto this monitor */
+        HMENU profilesMenu = CreatePopupMenu();
+        const Layout layout = getMonitorLayout(m);
+        auto profileNames = listProfiles();
+        for (size_t k = 0; k < profileNames.size() && MENU_ID_PROFILE_BASE + k <= MENU_ID_PROFILE_MAX; k++) {
+            Layout p;
+            getProfile(profileNames[k], p);
+            UINT flags = p.approximately(layout) ? MF_CHECKED : MF_UNCHECKED;
+            AppendMenu(profilesMenu, flags, baseId + MENU_ID_PROFILE_BASE + k, profileNames[k].c_str());
+        }
+        if (profileNames.empty()) {
+            AppendMenu(profilesMenu, MF_GRAYED, 0, L"(no profiles yet - save one in layout & profiles)");
+        }
+
+        AppendMenu(brightTempMenu, 0, baseId + MENU_ID_SETTINGS, L"layout && profiles...");
+        AppendMenu(brightTempMenu, MF_POPUP, (UINT_PTR) profilesMenu, L"profiles");
+        AppendMenu(brightTempMenu, MF_SEPARATOR, 0, L"-");
         AppendMenu(brightTempMenu, MF_POPUP, (UINT_PTR) brightnessMenu, L"brightness");
         AppendMenu(brightTempMenu, MF_POPUP, (UINT_PTR) tempMenu, L"temperature");
 
@@ -325,17 +351,29 @@ LRESULT CALLBACK TrayMenu::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                             }
                             setMonitorTemperature(monitor, temperature);
                         }
-                        else if (id >= MENU_ID_MONITOR_BASE) {
-                            /* if above MENU_ID_MONITOR_USER it's not one of the % toggles */
-                            if (value < MENU_ID_MONITOR_USER) {
-                                float opacity = (float)value / 100;
-                                setMonitorOpacity(monitor, opacity);
+                        else if (value >= MENU_ID_PROFILE_BASE && value <= MENU_ID_PROFILE_MAX) {
+                            auto names = listProfiles();
+                            size_t k = value - MENU_ID_PROFILE_BASE;
+                            Layout layout;
+                            if (k < names.size() && getProfile(names[k], layout)) {
+                                setMonitorLayout(monitor, layout);
                             }
+                        }
+                        else if (value == MENU_ID_SETTINGS) {
+                            auto changed = instance->monitorsChanged;
+                            showSettingsWindow(GetModuleHandle(nullptr), monitor, [changed]() {
+                                if (changed) changed();
+                            });
+                        }
+                        else if (value < MENU_ID_MONITOR_USER) {
+                            /* one of the brightness % toggles */
+                            setMonitorOpacity(monitor, (float) value / 100);
                         }
                     }
                 }
 
                 hwndToInstance.find(hwnd)->second->notify();
+                refreshSettingsWindow();
 
                 if (instance->popupMenuChanged) {
                     instance->popupMenuChanged(false);

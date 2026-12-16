@@ -34,8 +34,12 @@
 
 #include "Overlay.h"
 #include "Monitor.h"
+#include "VignetteMath.h"
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <map>
+#include <vector>
 
 using namespace dimmer;
 
@@ -67,8 +71,8 @@ Overlay::Overlay(HINSTANCE instance, Monitor monitor)
 : instance(instance)
 , monitor(monitor)
 , timerId(0)
-, bgBrush(CreateSolidBrush(RGB(0, 0, 0)))
-, hwnd(nullptr) {
+, hwnd(nullptr)
+, lastRender({}) {
     registerClass(instance, &Overlay::windowProc);
     this->update(monitor);
 }
@@ -76,7 +80,6 @@ Overlay::Overlay(HINSTANCE instance, Monitor monitor)
 Overlay::~Overlay() {
     this->disableColorTemperature();
     this->disableBrigthnessOverlay();
-    DeleteObject(this->bgBrush);
 }
 
 static void colorTemperatureToRgb(int kelvin, float& red, float& green, float& blue) {
@@ -167,50 +170,106 @@ void Overlay::disableBrigthnessOverlay() {
 }
 
 void Overlay::updateBrightnessOverlay() {
-    if (!enabled(monitor) || getMonitorOpacity(monitor) == 0.0f) {
+    Layout layout = getMonitorLayout(this->monitor);
+
+    if (!enabled(monitor) || (layout.dim <= 0.0f && layout.edgeDarkness <= 0.0f)) {
         disableBrigthnessOverlay();
+        return;
     }
-    else {
-        if (!this->hwnd) {
-            this->hwnd =
-                CreateWindowEx(
-                    WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
-                    className,
-                    windowTitle,
-                    0,
-                    0, 0, 0, 0, /* dimens */
-                    nullptr,
-                    nullptr,
-                    instance,
-                    this);
 
-            hwndToOverlay[this->hwnd] = this;
+    if (!this->hwnd) {
+        this->hwnd =
+            CreateWindowEx(
+                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                className,
+                windowTitle,
+                0,
+                0, 0, 0, 0, /* dimens */
+                nullptr,
+                nullptr,
+                instance,
+                this);
 
-            SetWindowLong(this->hwnd, GWL_STYLE, 0); /* removes title, borders. */
+        hwndToOverlay[this->hwnd] = this;
+        this->lastRender = {};
+
+        SetWindowLong(this->hwnd, GWL_STYLE, 0); /* removes title, borders. */
+    }
+
+    int x = monitor.info.rcMonitor.left;
+    int y = monitor.info.rcMonitor.top;
+    int width = monitor.info.rcMonitor.right - x;
+    int height = monitor.info.rcMonitor.bottom - y;
+
+    this->render(x, y, width, height, layout);
+
+    SetWindowPos(this->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+
+    this->startTimer();
+}
+
+void Overlay::render(int x, int y, int width, int height, const Layout& layout) {
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+
+    RenderKey key = { x, y, width, height, layout };
+    if (key == this->lastRender) {
+        return; /* nothing changed, keep the current bitmap */
+    }
+
+    auto toAlpha = [](float v, float maxValue) {
+        return (uint8_t) std::lround(std::min(maxValue, std::max(0.0f, v)) * 255.0f);
+    };
+
+    VignetteParams params = {};
+    /* whole-screen dim is capped (as in the original app) so the screen never goes
+    fully black; the gradient edges may, since the center stays visible. */
+    params.baseAlpha = toAlpha(layout.dim, 240.0f / 255.0f);
+    params.maxAlpha = toAlpha(layout.edgeDarkness, 1.0f);
+    params.clear = layout.clearRadius;
+    params.gradient = layout.gradientWidth;
+    params.falloff = layout.falloff;
+    params.roundness = layout.roundness;
+    params.stretch = layout.stretch;
+
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height; /* top-down */
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    HDC screenDc = GetDC(nullptr);
+    HDC memDc = CreateCompatibleDC(screenDc);
+    void* bits = nullptr;
+    HBITMAP bitmap = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+
+    if (bitmap && bits) {
+        HGDIOBJ oldBitmap = SelectObject(memDc, bitmap);
+
+        renderVignetteAlpha(width, height, params, static_cast<uint32_t*>(bits));
+
+        POINT dst = { x, y };
+        SIZE size = { width, height };
+        POINT src = { 0, 0 };
+        BLENDFUNCTION blend = {};
+        blend.BlendOp = AC_SRC_OVER;
+        blend.SourceConstantAlpha = 255;
+        blend.AlphaFormat = AC_SRC_ALPHA;
+
+        if (UpdateLayeredWindow(this->hwnd, screenDc, &dst, &size, memDc, &src, 0, &blend, ULW_ALPHA)) {
+            this->lastRender = key;
         }
 
-        float red, green, blue;
-        colorTemperatureToRgb(3000, red, green, blue);
-        red = (1.0f - red) * 256.0f;
-        green = (1.0f - green) * 256.0f;
-        blue = (1.0f - blue) * 256.0f;
-
-        int x = monitor.info.rcMonitor.left;
-        int y = monitor.info.rcMonitor.top;
-        int width = monitor.info.rcMonitor.right - x;
-        int height = monitor.info.rcMonitor.bottom - y;
-
-        float value = getMonitorOpacity(this->monitor);
-        value = std::min(1.0f, std::max(0.0f, value));
-        BYTE opacity = std::min((BYTE)240, (BYTE)(value * 255.0f));
-
-        SetLayeredWindowAttributes(this->hwnd, 0, opacity, LWA_ALPHA);
-        SetWindowPos(this->hwnd, HWND_TOPMOST, x, y, width, height, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-
-        UpdateWindow(this->hwnd);
-
-        this->startTimer();
+        SelectObject(memDc, oldBitmap);
+        DeleteObject(bitmap);
     }
+
+    DeleteDC(memDc);
+    ReleaseDC(nullptr, screenDc);
 }
 
 void Overlay::update(Monitor& monitor) {
@@ -237,17 +296,12 @@ LRESULT CALLBACK Overlay::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
     if (overlay != hwndToOverlay.end()) {
         switch (msg) {
-            case WM_PAINT: {
-                PAINTSTRUCT ps;
-                HDC hdc = BeginPaint(hwnd, &ps);
-                FillRect(hdc, &ps.rcPaint, overlay->second->bgBrush);
-                EndPaint(hwnd, &ps);
-                return 0;
-            }
-
             case WM_TIMER: {
                 if (wParam == overlay->second->timerId) {
-                    BringWindowToTop(hwnd);
+                    /* not BringWindowToTop: that also activates the overlay, which
+                    steals keyboard focus from every other window on each tick. */
+                    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     return 0;
                 }
             }
