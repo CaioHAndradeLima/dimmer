@@ -38,6 +38,10 @@
 #include "Monitor.h"
 
 namespace dimmer {
+    /* while paused nothing is dimmed (used while picking an area, so dark parts of
+    the screen can be seen). takes effect on the next update(). not saved. */
+    void setDimmingPaused(bool paused);
+
     class Overlay {
         public:
             Overlay(HINSTANCE instance, Monitor monitor);

@@ -51,6 +51,7 @@ constexpr wchar_t windowTitle[] = L"DimmerOverlayWindow";
 
 static ATOM overlayClass = 0;
 static std::map<HWND, Overlay*> hwndToOverlay;
+static bool dimmingPaused = false;
 static WORD gammaRamp[3][256];
 
 static void registerClass(HINSTANCE instance, WNDPROC wndProc) {
@@ -65,6 +66,19 @@ static void registerClass(HINSTANCE instance, WNDPROC wndProc) {
 
 static bool enabled(Monitor& monitor) {
     return isDimmerEnabled() && isMonitorEnabled(monitor);
+}
+
+void dimmer::setDimmingPaused(bool paused) {
+    dimmingPaused = paused;
+}
+
+static bool dimsAnything(const Layout& layout) {
+    for (auto& l : layout.layers) {
+        if (l.visible && (l.dim > 0.0f || l.edgeDarkness > 0.0f)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 Overlay::Overlay(HINSTANCE instance, Monitor monitor)
@@ -172,7 +186,7 @@ void Overlay::disableBrigthnessOverlay() {
 void Overlay::updateBrightnessOverlay() {
     Layout layout = getMonitorLayout(this->monitor);
 
-    if (!enabled(monitor) || (layout.dim <= 0.0f && layout.edgeDarkness <= 0.0f)) {
+    if (!enabled(monitor) || dimmingPaused || !dimsAnything(layout)) {
         disableBrigthnessOverlay();
         return;
     }
@@ -223,23 +237,31 @@ void Overlay::render(int x, int y, int width, int height, const Layout& layout) 
         return (uint8_t) std::lround(std::min(maxValue, std::max(0.0f, v)) * 255.0f);
     };
 
-    VignetteParams params = {};
-    /* whole-screen dim is capped (as in the original app) so the screen never goes
-    fully black; the gradient edges may, since the center stays visible. */
-    params.baseAlpha = toAlpha(layout.dim, 240.0f / 255.0f);
-    params.maxAlpha = toAlpha(layout.edgeDarkness, 1.0f);
-    params.clear = layout.clearRadius;
-    params.gradient = layout.gradientWidth;
-    params.falloff = layout.falloff;
-    params.roundness = layout.roundness;
-    params.stretch = layout.stretch;
-    params.hlLight = layout.highlight ? layout.hlLight : 0.0f;
-    params.hlX = layout.hlX;
-    params.hlY = layout.hlY;
-    params.hlW = layout.hlW;
-    params.hlH = layout.hlH;
-    params.hlSoft = layout.hlSoft;
-    params.hlRoundness = layout.hlRoundness;
+    std::vector<LayerParams> params;
+    for (size_t i = 0; i < layout.layers.size(); i++) {
+        const Layer& l = layout.layers[i];
+        if (!l.visible) {
+            continue;
+        }
+        LayerParams p = {};
+        /* the even dim is capped (as in the original app) so the screen never goes
+        fully black; the gradient edges may, since the center stays visible. */
+        p.look.baseAlpha = toAlpha(l.dim, 240.0f / 255.0f);
+        p.look.maxAlpha = toAlpha(l.edgeDarkness, 1.0f);
+        p.look.clear = l.clearRadius;
+        p.look.gradient = l.gradientWidth;
+        p.look.falloff = l.falloff;
+        p.look.roundness = l.roundness;
+        p.look.stretch = l.stretch;
+        p.wholeScreen = (i == 0);
+        p.x = (int) std::lround(l.x * width);
+        p.y = (int) std::lround(l.y * height);
+        p.width = std::max(1, (int) std::lround(l.width * width));
+        p.height = std::max(1, (int) std::lround(l.height * height));
+        p.corners = l.corners;
+        p.fade = l.softness * std::min(width, height);
+        params.push_back(p);
+    }
 
     BITMAPINFO bmi = {};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -257,7 +279,7 @@ void Overlay::render(int x, int y, int width, int height, const Layout& layout) 
     if (bitmap && bits) {
         HGDIOBJ oldBitmap = SelectObject(memDc, bitmap);
 
-        renderVignetteAlpha(width, height, params, static_cast<uint32_t*>(bits));
+        renderLayers(width, height, params, static_cast<uint32_t*>(bits));
 
         POINT dst = { x, y };
         SIZE size = { width, height };

@@ -67,7 +67,7 @@ using namespace dimmer;
 #define MENU_ID_PROFILE_MAX 899
 
 
-constexpr wchar_t version[] = L"v0.6";
+constexpr wchar_t version[] = L"v0.7";
 constexpr wchar_t className[] = L"DimmerTrayMenuClass";
 constexpr wchar_t windowTitle[] = L"DimmerTrayMenuWindow";
 constexpr int offscreen = -32000;

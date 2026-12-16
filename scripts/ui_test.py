@@ -74,6 +74,17 @@ def click(x, y):
     time.sleep(0.4)
 
 
+def drag(x0, y0, x1, y1):
+    u.SetCursorPos(x0, y0)
+    time.sleep(0.1)
+    send(INPUT(0, INPUTUNION(mi=MOUSEINPUT(0, 0, 0, 2, 0, 0))))
+    for i in range(1, 11):
+        u.SetCursorPos(x0 + (x1 - x0) * i // 10, y0 + (y1 - y0) * i // 10)
+        time.sleep(0.03)
+    send(INPUT(0, INPUTUNION(mi=MOUSEINPUT(0, 0, 0, 4, 0, 0))))
+    time.sleep(0.3)
+
+
 def rect(h):
     r = W.RECT()
     u.GetWindowRect(h, C.byref(r))
@@ -122,7 +133,12 @@ def run(poll):
     cfg = os.path.join(appdata, "dimmer", "config.json")
     os.makedirs(os.path.dirname(cfg))
     with open(cfg, "w") as f:
-        json.dump({"general": {"pollingEnabled": poll, "globalEnabled": True}}, f)
+        # "Old" is a profile in the format from before layers
+        json.dump({
+            "general": {"pollingEnabled": poll, "globalEnabled": True},
+            "profiles": {"Old": {"dim": 0.4, "edgeDarkness": 0.8, "highlight": {
+                "enabled": True, "light": 1.0, "x": 0.1, "y": 0.2, "width": 0.3, "height": 0.4}}},
+        }, f)
 
     def config():
         with open(cfg, encoding="utf-8") as f:
@@ -228,34 +244,132 @@ def run(poll):
         r = rect(slider)
         click(r.left + 30, (r.top + r.bottom) // 2)
         monitor = next(iter(config()["monitors"].values()))
-        check(abs(monitor["dim"] - saved["dim"]) > 0.01, tag + ": slider changes the layout")
+        check(abs(monitor["layers"][0]["dim"] - saved["layers"][0]["dim"]) > 0.01, tag + ": slider changes the layout")
         click_window(button("Restore"))
         monitor = next(iter(config()["monitors"].values()))
-        check(abs(monitor["dim"] - saved["dim"]) < 0.001, tag + ": Restore applies the profile")
+        check(abs(monitor["layers"][0]["dim"] - saved["layers"][0]["dim"]) < 0.001, tag + ": Restore applies the profile")
 
-        # highlight area: the overlay must get lighter there and nowhere else
+        # an old profile was converted to layers
+        old = profiles()["Old"].get("layers", [])
+        check(len(old) == 2 and abs(old[0]["dim"] - 0.4) < 0.001 and abs(old[0]["edgeDarkness"] - 0.8) < 0.001
+              and old[1]["dim"] == 0 and abs(old[1]["y"] - 0.4) < 0.001,
+              tag + ": profile from an older version is converted")
+
+        # layers
         from PIL import ImageGrab
+        sw, sh = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
 
-        def grab(x, y):
-            time.sleep(0.5)
+        def light(x, y):
+            time.sleep(0.4)
             return sum(ImageGrab.grab(include_layered_windows=True).getpixel((x, y))[:3])
 
-        sw, sh = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
-        inside, outside = (int(sw * 0.05), int(sh * 0.97)), (int(sw * 0.3), int(sh * 0.97))
-        before = grab(*inside), grab(*outside)
-        click_window(button("Highlight an area of the screen"))
-        after = grab(*inside), grab(*outside)
-        print("      pixel sums inside/outside: before %s, after %s" % (before, after))
-        check(after[0] > before[0] * 1.2, tag + ": highlight lifts the dimming inside the area")
-        check(abs(after[1] - before[1]) <= 12, tag + ": highlight leaves the rest alone")
+        def layers():
+            return next(iter(config()["monitors"].values()))["layers"]
+
+        def picker():
+            return u.FindWindowW("DimmerAreaPickerClass", None)
+
+        def area_is(layer, l, t, r, b):
+            got = [layer["x"] * sw, layer["y"] * sh, (layer["x"] + layer["width"]) * sw, (layer["y"] + layer["height"]) * sh]
+            ok = all(abs(a - b) <= 1.5 for a, b in zip(got, (l, t, r, b)))
+            if not ok:
+                print("      area is", got, "expected", (l, t, r, b))
+            return ok
+
+        inside, outside = (60, sh - 12), (int(sw * 0.3), sh - 12)  # both on the taskbar
+        before = light(*inside), light(*outside)
+
+        click_window(button("Add area..."))
+        check(bool(wait(picker)), tag + ": Add area opens the picker")
+        time.sleep(0.5)
+        key(0x1B)
+        time.sleep(0.5)
+        check(not picker() and len(layers()) == 1, tag + ": Esc cancels the picker")
+
+        click_window(button("Add area..."))
+        wait(picker)
+        time.sleep(0.5)
+        drag(100, sh - 200, 220, sh - 60)
+        shot("picker-%d" % poll)
+        drag(160, sh - 130, 80, sh - 90)           # move by (-80, +40)
+        drag(140 - 1, sh - 90, 200 - 1, sh - 90)   # right edge: +60
+        key(0x0D)
+        time.sleep(0.7)
+        check(not picker() and bool(u.IsWindowVisible(W.HWND(win))), tag + ": Enter accepts and returns to the window")
+        ok = len(layers()) == 2
+        check(ok and area_is(layers()[1], 20, sh - 160, 200, sh - 20), tag + ": area was drawn, moved and resized")
+
+        # adjust it again: bottom edge down to the end of the screen
+        click_window(button("Change area..."))
+        wait(picker)
+        time.sleep(0.5)
+        drag(110, sh - 20 - 1, 110, sh - 1)
+        key(0x0D)
+        time.sleep(0.7)
+        check(area_is(layers()[1], 20, sh - 160, 200, sh), tag + ": Change area adjusts the same layer")
+
+        after = light(*inside), light(*outside)
+        print("      light inside/outside: before %s, after %s" % (before, after))
+        check(after[0] > before[0] * 1.2, tag + ": the layer is bright inside its area")
+        check(abs(after[1] - before[1]) <= 12, tag + ": the rest did not change")
+
+        name = u.FindWindowExW(win, None, "Edit", None)
+        click_window(name)
+        key(0x23)
+        for _ in range(20):
+            key(0x08)
+        type_text("Mini map")
+        check(layers()[1]["name"] == "Mini map", tag + ": layer can be renamed (got %r)" % layers()[1]["name"])
+
+        # a second layer on top, darker, with the same area
+        click_window(button("Duplicate"))
+        r = rect(slider)
+        click(r.left + 30, (r.top + r.bottom) // 2)
+        click(r.left + 30, (r.top + r.bottom) // 2)
+        check(len(layers()) == 3 and layers()[2]["dim"] > 0 and layers()[1]["dim"] == 0,
+              tag + ": sliders only change the selected layer")
+        dark = light(*inside)
+        check(dark < after[0] * 0.95, tag + ": the top layer wins")
+        click_window(button("Move down"))
+        check(layers()[2]["name"] == "Mini map" and light(*inside) > dark, tag + ": Move down changes the order")
+        click_window(button("Move up"))
+        click_window(button("Visible"))
+        check(layers()[2]["visible"] is False and light(*inside) > dark, tag + ": a hidden layer has no effect")
+        shot("layers-%d" % poll)
+
+        # the profile stores the whole set of layers
         click_window(edit)
         key(0x23)
         type_text(" map")
         key(0x0D)
-        check(profiles().get("GTA VI map", {}).get("highlight", {}).get("enabled") is True
-              and not profiles()["GTA VI"]["highlight"]["enabled"],
-              tag + ": highlight is saved in its own profile")
-        shot("highlight-%d" % poll)
+        full = layers()
+        check(profiles().get("GTA VI map", {}).get("layers") == full and len(profiles()["GTA VI"]["layers"]) == 1,
+              tag + ": profile saves all the layers")
+
+        def tray_profile(index):
+            u.PostMessageW(tray, WM_TRAYICON, 0, 0x0202)
+            time.sleep(1)
+            for vk in [0x28, 0x27, 0x28, 0x27] + [0x28] * index + [0x0D]:
+                u.PostMessageW(tray, 0x100, vk, 0)
+                time.sleep(0.3)
+            time.sleep(0.7)
+
+        tray_profile(0)
+        check(layers() == profiles()["GTA VI"]["layers"], tag + ": tray switch to the other profile removes the layers")
+        tray_profile(1)
+        check(layers() == full, tag + ": tray switch back brings all the layers back")
+
+        click_window(edit)
+        click_window(button("Restore"))
+        lb = u.FindWindowExW(win, None, "ListBox", None)
+        r = rect(lb)
+        click(r.left + 40, r.top + 8)
+        click_window(button("Delete layer"))
+        dialog()
+        time.sleep(0.5)
+        key(ord("Y"))
+        time.sleep(0.5)
+        check(len(layers()) == 2, tag + ": Delete layer removes it")
 
         # a broken file must be refused, not crash
         bad = os.path.join(appdata, "bad.json")

@@ -17,17 +17,20 @@ namespace dimmer {
         float falloff;     /* curve exponent: <1 darkens fast, >1 darkens slowly */
         float roundness;   /* 1 = circle/ellipse, 0 = square/rectangle */
         float stretch;     /* 0 = true circle, 1 = stretched to the screen aspect ratio */
-
-        /* highlight: an area (e.g. a game's minimap) where the dimming is lifted.
-        x/y/w/h are fractions of the screen; x is from the left, y from the BOTTOM. */
-        float hlLight = 0.0f;     /* 0 = off, 1 = no dimming at all inside the area */
-        float hlX = 0.0f, hlY = 0.0f, hlW = 0.0f, hlH = 0.0f;
-        float hlSoft = 0.0f;      /* fade outside the area, fraction of the short screen side */
-        float hlRoundness = 0.0f; /* 0 = square corners, 1 = circle/capsule */
     };
 
-    /* fills width*height premultiplied BGRA pixels (black, alpha varies), top-down rows */
-    inline void renderVignetteAlpha(int width, int height, const VignetteParams& v, uint32_t* pixels) {
+    /* one layer: a look, and the part of the screen (in pixels) it applies to */
+    struct LayerParams {
+        VignetteParams look;
+        bool wholeScreen;
+        int x, y, width, height;
+        float corners; /* 0 = square corners, 1 = circle/capsule */
+        float fade;    /* soft edge outside the area, in pixels */
+    };
+
+    /* darkness (0..255) of one width*height look. it is symmetric, so only the
+    top-left quadrant is computed: (width + 1) / 2 by (height + 1) / 2 values. */
+    inline void renderQuadrant(int width, int height, const VignetteParams& v, std::vector<float>& quadrant) {
         auto clamp = [](float x, float lo, float hi) { return std::min(hi, std::max(lo, x)); };
 
         const float maxAlpha = v.maxAlpha;
@@ -80,7 +83,7 @@ namespace dimmer {
             lut[i] = combine(maxAlpha * std::pow(t, falloff));
         }
 
-        std::vector<float> quadrant((size_t) qw * qh);
+        quadrant.resize((size_t) qw * qh);
         const float invGradient = 1.0f / gradient;
         const float invP = 1.0f / p;
         const float sClear = isCircle ? clear * clear : std::pow(clear, p);
@@ -105,51 +108,80 @@ namespace dimmer {
                 }
             }
         }
+    }
 
-        /* highlight area: rounded box, fully lit inside, smooth fade outside */
-        const float hlLight = clamp(v.hlLight, 0.0f, 1.0f);
-        const float hlHalfW = clamp(v.hlW, 0.0f, 1.0f) * width / 2.0f;
-        const float hlHalfH = clamp(v.hlH, 0.0f, 1.0f) * height / 2.0f;
-        const float hlCx = v.hlX * width + hlHalfW;
-        const float hlCy = height - v.hlY * height - hlHalfH;
-        const float hlCorner = clamp(v.hlRoundness, 0.0f, 1.0f) * std::min(hlHalfW, hlHalfH);
-        const float hlFade = std::max(1.0f, clamp(v.hlSoft, 0.0f, 1.0f) * std::min(width, height));
-        const bool hlOn = hlLight > 0.0f && hlHalfW > 0.0f && hlHalfH > 0.0f;
+    /* fills width*height premultiplied BGRA pixels (black, alpha varies), top-down rows.
+    layers go from bottom to top. inside its area a layer replaces what is below it. */
+    inline void renderLayers(int width, int height, const std::vector<LayerParams>& layers, uint32_t* pixels) {
+        std::vector<float> dark((size_t) width * height, 0.0f);
+        std::vector<float> quadrant;
 
-        /* how much of the dimming to keep at this pixel, 1 = all of it */
-        auto keep = [&](int px, int py) {
-            const float qx = std::fabs(px + 0.5f - hlCx) - hlHalfW + hlCorner;
-            const float qy = std::fabs(py + 0.5f - hlCy) - hlHalfH + hlCorner;
-            const float ox = std::max(qx, 0.0f), oy = std::max(qy, 0.0f);
-            const float distance = std::sqrt(ox * ox + oy * oy) +
-                std::min(std::max(qx, qy), 0.0f) - hlCorner;
-            const float t = clamp(1.0f - distance / hlFade, 0.0f, 1.0f);
-            return 1.0f - hlLight * t * t * (3.0f - 2.0f * t);
-        };
+        for (const LayerParams& l : layers) {
+            const int lw = l.wholeScreen ? width : l.width;
+            const int lh = l.wholeScreen ? height : l.height;
+            if (lw <= 0 || lh <= 0) {
+                continue;
+            }
 
-        /* 4x4 ordered dither to hide 8-bit banding in the smooth gradient */
+            renderQuadrant(lw, lh, l.look, quadrant);
+            const int qw = (lw + 1) / 2;
+
+            if (l.wholeScreen) {
+                for (int y = 0; y < height; y++) {
+                    const float* q = &quadrant[(size_t) std::min(y, lh - 1 - y) * qw];
+                    float* row = &dark[(size_t) y * width];
+                    for (int x = 0; x < width; x++) {
+                        row[x] = q[std::min(x, lw - 1 - x)];
+                    }
+                }
+                continue;
+            }
+
+            /* distance to a rounded box: <= 0 inside, then fades over l.fade pixels */
+            const float halfW = lw / 2.0f, halfH = lh / 2.0f;
+            const float cx = l.x + halfW, cy = l.y + halfH;
+            const float corner = std::min(1.0f, std::max(0.0f, l.corners)) * std::min(halfW, halfH);
+            const float fade = std::max(1.0f, l.fade);
+            const int pad = (int) std::ceil(fade);
+            const int x0 = std::max(0, l.x - pad), x1 = std::min(width, l.x + lw + pad);
+            const int y0 = std::max(0, l.y - pad), y1 = std::min(height, l.y + lh + pad);
+
+            for (int y = y0; y < y1; y++) {
+                /* in the soft edge, continue the look of the nearest pixel of the area */
+                const int ly = std::min(lh - 1, std::max(0, y - l.y));
+                const float* q = &quadrant[(size_t) std::min(ly, lh - 1 - ly) * qw];
+                float* row = &dark[(size_t) y * width];
+                const float qy = std::fabs(y + 0.5f - cy) - halfH + corner;
+                const float oy = std::max(qy, 0.0f);
+                for (int x = x0; x < x1; x++) {
+                    const float qx = std::fabs(x + 0.5f - cx) - halfW + corner;
+                    const float ox = std::max(qx, 0.0f);
+                    const float distance = std::sqrt(ox * ox + oy * oy) +
+                        std::min(std::max(qx, qy), 0.0f) - corner;
+                    const float t = std::min(1.0f, std::max(0.0f, 1.0f - distance / fade));
+                    const float mix = t * t * (3.0f - 2.0f * t);
+                    const int lx = std::min(lw - 1, std::max(0, x - l.x));
+                    row[x] += (q[std::min(lx, lw - 1 - lx)] - row[x]) * mix;
+                }
+            }
+        }
+
+        /* 4x4 ordered dither to hide 8-bit banding in the smooth gradients */
         static const float bayer[4][4] = {
             {  0,  8,  2, 10 },
             { 12,  4, 14,  6 },
             {  3, 11,  1,  9 },
             { 15,  7, 13,  5 },
         };
-
-        for (int py = 0; py < height; py++) {
-            const float* qrow = &quadrant[(size_t) std::min(py, height - 1 - py) * qw];
-            uint32_t* row = pixels + (size_t) py * width;
-            const bool hlRow = hlOn && std::fabs(py + 0.5f - hlCy) < hlHalfH + hlFade;
-            for (int px = 0; px < width; px++) {
-                float a = qrow[std::min(px, width - 1 - px)];
-                if (hlRow && std::fabs(px + 0.5f - hlCx) < hlHalfW + hlFade) {
-                    a *= keep(px, py);
-                }
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                const size_t i = (size_t) y * width + x;
                 uint32_t alpha = 0;
-                if (a > 0.0f) {
-                    a += bayer[py & 3][px & 3] / 16.0f - 0.47f;
-                    alpha = (uint32_t) clamp(std::round(a), 0.0f, 255.0f);
+                if (dark[i] > 0.0f) {
+                    const float a = dark[i] + bayer[y & 3][x & 3] / 16.0f - 0.47f;
+                    alpha = (uint32_t) std::min(255.0f, std::max(0.0f, std::round(a)));
                 }
-                row[px] = alpha << 24; /* premultiplied black */
+                pixels[i] = alpha << 24; /* premultiplied black */
             }
         }
     }

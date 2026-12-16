@@ -2,7 +2,7 @@
 // settings without Windows. Uses the exact same code as the app.
 //   c++ -std=c++17 -O2 -Isrc scripts/preview.cpp -o build/preview
 //   build/preview out.pgm [width height edgeDarkness clear gradient falloff roundness stretch wholeScreenDim
-//                  highlightLight hlX hlY hlW hlH hlSoft hlRoundness]
+//                  x y width height areaDim]   (area in pixels)
 #include "VignetteMath.h"
 #include <cstdio>
 #include <cstdlib>
@@ -21,11 +21,15 @@ int main(int argc, char** argv) {
         argc > 8 ? (float) atof(argv[8]) : 1.0f,
         argc > 9 ? (float) atof(argv[9]) : 0.5f,
     };
-    float* hl[] = { &v.hlLight, &v.hlX, &v.hlY, &v.hlW, &v.hlH, &v.hlSoft, &v.hlRoundness };
-    for (int i = 0; i < 7 && argc > 11 + i; i++) *hl[i] = (float) atof(argv[11 + i]);
+    std::vector<dimmer::LayerParams> layers = { { v, true, 0, 0, 0, 0, 0.0f, 0.0f } };
+    if (argc > 15) {
+        dimmer::VignetteParams look = { (uint8_t) (atof(argv[15]) * 255), 0, 0.5f, 1.0f, 1.0f, 1.0f, 0.5f };
+        layers.push_back({ look, false, atoi(argv[11]), atoi(argv[12]), atoi(argv[13]), atoi(argv[14]),
+            0.2f, 0.02f * std::min(w, h) });
+    }
     std::vector<uint32_t> px((size_t) w * h);
     auto t0 = std::chrono::steady_clock::now();
-    dimmer::renderVignetteAlpha(w, h, v, px.data());
+    dimmer::renderLayers(w, h, layers, px.data());
     auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     fprintf(stderr, "%dx%d rendered in %.1f ms\n", w, h, ms);
     FILE* f = fopen(out, "wb");

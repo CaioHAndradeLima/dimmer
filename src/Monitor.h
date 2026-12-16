@@ -66,33 +66,42 @@ namespace dimmer {
         MONITORINFOEX info;
     };
 
-    /* everything that defines how one monitor looks. one layout combines the
-    whole-screen brightness and the round gradient; it is also what a profile stores. */
-    struct Layout {
-        float dim = 0.3f;           /* whole-screen dim, 0 = full brightness */
+    /* one layer: a part of the screen and how it looks. inside its area a layer
+    replaces what the layers below it do, so it can be lighter or darker. */
+    struct Layer {
+        std::wstring name;
+        bool visible = true;
+
+        /* area, as fractions of the screen from the top-left. ignored for the bottom
+        layer, which always covers the whole screen. */
+        float x = 0.0f, y = 0.0f, width = 1.0f, height = 1.0f;
+        float corners = 0.2f;       /* 0 = square corners, 1 = circle/capsule */
+        float softness = 0.02f;     /* fade around the area, fraction of the short screen side */
+
+        float dim = 0.0f;           /* even dim, 0 = full brightness */
         float edgeDarkness = 0.0f;  /* extra darkness at the edges from the gradient, 0 = off */
-        /* gradient shape. sizes are relative to half the SHORT screen side (1.0 = touches top/bottom) */
+        /* gradient shape. sizes are relative to half the SHORT side of the area (1.0 = touches it) */
         float clearRadius = 0.5f;   /* size of the clear center */
         float gradientWidth = 1.0f; /* how far the fade stretches */
         float falloff = 1.0f;       /* curve exponent: <1 darkens fast, >1 darkens slowly */
         float roundness = 1.0f;     /* 1 = circle/ellipse, 0 = square/rectangle */
-        float stretch = 0.5f;       /* 0 = true circle, 1 = stretched to the screen's aspect ratio */
-        int temperature = -1;       /* color temperature in kelvin, -1 = default */
+        float stretch = 0.5f;       /* 0 = true circle, 1 = stretched to the area's aspect ratio */
 
-        /* highlight: one area where the dimming is lifted, e.g. a game's minimap.
-        position and size are fractions of the screen, measured from the bottom-left. */
-        bool highlight = false;
-        float hlLight = 1.0f;       /* 1 = no dimming inside, 0 = same as around it */
-        float hlX = 0.01f, hlY = 0.02f, hlW = 0.16f, hlH = 0.22f;
-        float hlSoft = 0.04f;       /* fade around it, fraction of the short screen side */
-        float hlRoundness = 0.2f;   /* 0 = rectangle, 1 = circle/capsule */
+        bool operator==(const Layer& o) const;
+        bool approximately(const Layer& o) const;
+    };
 
+    constexpr size_t maxLayers = 32;
+
+    /* everything that defines how one monitor looks; it is also what a profile stores.
+    layers go from bottom to top and layers[0] (the whole screen) always exists. */
+    struct Layout {
+        std::vector<Layer> layers;
+        int temperature = -1; /* color temperature in kelvin, -1 = default. whole monitor. */
+
+        Layout();
         bool operator==(const Layout& o) const {
-            return dim == o.dim && edgeDarkness == o.edgeDarkness && clearRadius == o.clearRadius &&
-                gradientWidth == o.gradientWidth && falloff == o.falloff && roundness == o.roundness &&
-                stretch == o.stretch && temperature == o.temperature && highlight == o.highlight &&
-                hlLight == o.hlLight && hlX == o.hlX && hlY == o.hlY && hlW == o.hlW && hlH == o.hlH &&
-                hlSoft == o.hlSoft && hlRoundness == o.hlRoundness;
+            return layers == o.layers && temperature == o.temperature;
         }
 
         /* "same" within slider precision, used to tick the active profile */
@@ -103,7 +112,7 @@ namespace dimmer {
 
     extern Layout getMonitorLayout(Monitor& monitor);
     extern void setMonitorLayout(Monitor& monitor, const Layout& layout);
-    extern float getMonitorOpacity(Monitor& monitor); /* = layout.dim */
+    extern float getMonitorOpacity(Monitor& monitor); /* = dim of the whole-screen layer */
     extern void setMonitorOpacity(Monitor& monitor, float opacity);
     extern int getMonitorTemperature(Monitor& monitor);
     extern void setMonitorTemperature(Monitor& monitor, int temperature);

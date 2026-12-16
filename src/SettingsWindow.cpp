@@ -1,4 +1,6 @@
 #include "SettingsWindow.h"
+#include "AreaPicker.h"
+#include "Overlay.h"
 #include "resource.h"
 #include <CommCtrl.h>
 #include <commdlg.h>
@@ -20,17 +22,25 @@ constexpr wchar_t className[] = L"DimmerSettingsClass";
 #define ID_CLOSE_BUTTON 106
 #define ID_PROFILE_EXPORT 107
 #define ID_PROFILE_IMPORT 108
-#define ID_HIGHLIGHT_CHECK 109
+#define ID_LAYER_LIST 110
+#define ID_LAYER_ADD 111
+#define ID_LAYER_DUPLICATE 112
+#define ID_LAYER_DELETE 113
+#define ID_LAYER_UP 114
+#define ID_LAYER_DOWN 115
+#define ID_LAYER_NAME 116
+#define ID_LAYER_VISIBLE 117
+#define ID_LAYER_AREA 118
 #define ID_SLIDER_BASE 200
 
 /* one row per slider: label + trackbar. slider positions are ints; get/set map
-them to and from the layout's floats. */
+them to and from the layer's floats. */
 struct SliderDef {
     const wchar_t* name;
     const wchar_t* hint;
     int min, max;
-    int (*get)(const Layout&);
-    void (*set)(Layout&, int);
+    int (*get)(const Layer&);
+    void (*set)(Layer&, int);
     std::wstring (*format)(int);
 };
 
@@ -51,7 +61,11 @@ static HWND titleLabel = nullptr;
 static HWND profileCombo = nullptr;
 static HWND profileStatus = nullptr;
 static HWND temperatureCombo = nullptr;
-static HWND highlightCheck = nullptr;
+static HWND layerList = nullptr;
+static HWND layerTitle = nullptr;
+static HWND layerName = nullptr;
+static size_t selected = 0;   /* index into layout.layers, 0 = whole screen */
+static bool syncing = false;  /* true while we fill controls, so they don't write back */
 static HWND lastFocus = nullptr; /* control to return to when the window is re-activated */
 
 /* falloff exponent <-> slider: 100 = darkens very fast (0.25), 0 = very slow (4.0) */
@@ -60,76 +74,51 @@ static int falloffToSlider(float f) { return (int) std::lround(50 - 25.0f * std:
 static int pct(float f) { return (int) std::lround(f * 100.0f); }
 static std::wstring percentText(int v) { return std::to_wstring(v) + L"%"; }
 
-static int permille(float f) { return (int) std::lround(f * 1000.0f); }
-static std::wstring permilleText(int v) {
-    return std::to_wstring(v / 10) + L"." + std::to_wstring(v % 10) + L"%";
-}
-
 static const SliderDef sliders[] = {
-    { L"Brightness (whole screen)", L"dims the entire screen evenly", 6, 100,
-      [](const Layout& l) { return 100 - pct(l.dim); },
-      [](Layout& l, int v) { l.dim = (100 - v) / 100.0f; },
+    { L"Brightness", L"dims the whole layer evenly", 6, 100,
+      [](const Layer& l) { return 100 - pct(l.dim); },
+      [](Layer& l, int v) { l.dim = (100 - v) / 100.0f; },
       percentText },
-    { L"Edge darkness (round gradient)", L"extra darkness toward the edges. 0% = gradient off", 0, 100,
-      [](const Layout& l) { return pct(l.edgeDarkness); },
-      [](Layout& l, int v) { l.edgeDarkness = v / 100.0f; },
+    { L"Edge darkness (gradient)", L"extra darkness toward the layer's edges. 0% = gradient off", 0, 100,
+      [](const Layer& l) { return pct(l.edgeDarkness); },
+      [](Layer& l, int v) { l.edgeDarkness = v / 100.0f; },
       percentText },
-    { L"Clear center size", L"100% = the clear area reaches the top/bottom edge", 0, 300,
-      [](const Layout& l) { return pct(l.clearRadius); },
-      [](Layout& l, int v) { l.clearRadius = v / 100.0f; },
+    { L"Clear center size", L"100% = reaches the closest edges of the layer", 0, 300,
+      [](const Layer& l) { return pct(l.clearRadius); },
+      [](Layer& l, int v) { l.clearRadius = v / 100.0f; },
       percentText },
     { L"Gradient width", L"how far the fade stretches (small = hard edge)", 1, 300,
-      [](const Layout& l) { return pct(l.gradientWidth); },
-      [](Layout& l, int v) { l.gradientWidth = v / 100.0f; },
+      [](const Layer& l) { return pct(l.gradientWidth); },
+      [](Layer& l, int v) { l.gradientWidth = v / 100.0f; },
       percentText },
     { L"How fast it gets dark", L"left = stays light longer, right = darkens quickly", 0, 100,
-      [](const Layout& l) { return falloffToSlider(l.falloff); },
-      [](Layout& l, int v) { l.falloff = sliderToFalloff(v); },
+      [](const Layer& l) { return falloffToSlider(l.falloff); },
+      [](Layer& l, int v) { l.falloff = sliderToFalloff(v); },
       [](int v) {
           wchar_t buf[64];
           swprintf(buf, 64, L"%d  (curve ^%.2f)", v, sliderToFalloff(v));
           return std::wstring(buf);
       } },
-    { L"Roundness", L"0% = square / rectangle, 100% = circle / ellipse", 0, 100,
-      [](const Layout& l) { return pct(l.roundness); },
-      [](Layout& l, int v) { l.roundness = v / 100.0f; },
+    { L"Gradient roundness", L"0% = square / rectangle, 100% = circle / ellipse", 0, 100,
+      [](const Layer& l) { return pct(l.roundness); },
+      [](Layer& l, int v) { l.roundness = v / 100.0f; },
       percentText },
-    { L"Stretch to screen", L"0% = true circle, 100% = stretched to the screen's width", 0, 100,
-      [](const Layout& l) { return pct(l.stretch); },
-      [](Layout& l, int v) { l.stretch = v / 100.0f; },
+    { L"Gradient stretch", L"0% = true circle, 100% = stretched to the layer's shape", 0, 100,
+      [](const Layer& l) { return pct(l.stretch); },
+      [](Layer& l, int v) { l.stretch = v / 100.0f; },
       percentText },
 
-    /* second column: the highlight area */
-    { L"Light in the area", L"100% = no dimming there, 0% = same as around it", 0, 100,
-      [](const Layout& l) { return pct(l.hlLight); },
-      [](Layout& l, int v) { l.hlLight = v / 100.0f; },
+    /* only for layers with an area, i.e. not the whole-screen one */
+    { L"Area corners", L"0% = square corners, 100% = circle (if width and height match)", 0, 100,
+      [](const Layer& l) { return pct(l.corners); },
+      [](Layer& l, int v) { l.corners = v / 100.0f; },
       percentText },
-    { L"Distance from the left", L"arrow keys move it in small steps", 0, 1000,
-      [](const Layout& l) { return permille(l.hlX); },
-      [](Layout& l, int v) { l.hlX = v / 1000.0f; },
-      permilleText },
-    { L"Distance from the bottom", L"arrow keys move it in small steps", 0, 1000,
-      [](const Layout& l) { return permille(l.hlY); },
-      [](Layout& l, int v) { l.hlY = v / 1000.0f; },
-      permilleText },
-    { L"Width", L"part of the screen's width", 10, 1000,
-      [](const Layout& l) { return permille(l.hlW); },
-      [](Layout& l, int v) { l.hlW = v / 1000.0f; },
-      permilleText },
-    { L"Height", L"part of the screen's height", 10, 1000,
-      [](const Layout& l) { return permille(l.hlH); },
-      [](Layout& l, int v) { l.hlH = v / 1000.0f; },
-      permilleText },
-    { L"Soft edge", L"how gradually it blends into the dark part around it", 0, 30,
-      [](const Layout& l) { return pct(l.hlSoft); },
-      [](Layout& l, int v) { l.hlSoft = v / 100.0f; },
-      percentText },
-    { L"Corner roundness", L"0% = rectangle, 100% = circle (if width and height match)", 0, 100,
-      [](const Layout& l) { return pct(l.hlRoundness); },
-      [](Layout& l, int v) { l.hlRoundness = v / 100.0f; },
-      percentText },
+    { L"Area soft edge", L"how gradually the area blends into what is around it", 0, 60,
+      [](const Layer& l) { return (int) std::lround(l.softness * 200.0f); },
+      [](Layer& l, int v) { l.softness = v / 200.0f; },
+      [](int v) { return std::to_wstring(v / 2) + (v % 2 ? L".5%" : L"%"); } },
 };
-constexpr int rowsPerColumn = 7;
+constexpr int areaSlidersFrom = 7;
 constexpr int sliderCount = sizeof(sliders) / sizeof(sliders[0]);
 
 static void notifyChanged() {
@@ -192,22 +181,54 @@ static void fillProfileCombo(const std::wstring& select) {
     updateProfileButtons(typed);
 }
 
+static void fillLayerList(const Layout& layout) {
+    SendMessage(layerList, WM_SETREDRAW, FALSE, 0);
+    SendMessage(layerList, LB_RESETCONTENT, 0, 0);
+    /* top layer first, the whole screen last */
+    for (size_t i = layout.layers.size(); i-- > 0;) {
+        std::wstring text = layout.layers[i].name;
+        if (text.empty()) text = L"(no name)";
+        if (!layout.layers[i].visible) text += L"  (hidden)";
+        SendMessage(layerList, LB_ADDSTRING, 0, (LPARAM) text.c_str());
+    }
+    SendMessage(layerList, LB_SETCURSEL, layout.layers.size() - 1 - selected, 0);
+    SendMessage(layerList, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(layerList, nullptr, TRUE);
+}
+
 static void syncFromConfig() {
     if (!current || !window) return;
+    syncing = true;
 
     std::wstring title = L"Layout for " + current->getName();
     SetWindowText(titleLabel, title.c_str());
 
     Layout layout = getMonitorLayout(*current);
-    for (int i = 0; i < sliderCount; i++) {
-        SendMessage(sliderHwnds[i], TBM_SETPOS, TRUE, sliders[i].get(layout));
-        updateLabel(i);
-        if (i >= rowsPerColumn) {
-            EnableWindow(sliderHwnds[i], layout.highlight);
-            EnableWindow(labelHwnds[i], layout.highlight);
-        }
+    if (selected >= layout.layers.size()) selected = 0;
+    const Layer& layer = layout.layers[selected];
+    const bool hasArea = selected > 0;
+
+    fillLayerList(layout);
+    SetWindowText(layerTitle, (L"Settings for layer: " + layer.name).c_str());
+    if (getText(layerName) != layer.name) { /* keeps the caret while typing */
+        SetWindowText(layerName, layer.name.c_str());
     }
-    SendMessage(highlightCheck, BM_SETCHECK, layout.highlight ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessage(GetDlgItem(window, ID_LAYER_VISIBLE), BM_SETCHECK, layer.visible ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    auto enable = [](int id, bool on) { EnableWindow(GetDlgItem(window, id), on); };
+    enable(ID_LAYER_AREA, hasArea);
+    enable(ID_LAYER_DELETE, hasArea);
+    enable(ID_LAYER_UP, hasArea && selected + 1 < layout.layers.size());
+    enable(ID_LAYER_DOWN, selected > 1);
+    enable(ID_LAYER_DUPLICATE, hasArea && layout.layers.size() < maxLayers);
+    enable(ID_LAYER_ADD, layout.layers.size() < maxLayers);
+
+    for (int i = 0; i < sliderCount; i++) {
+        SendMessage(sliderHwnds[i], TBM_SETPOS, TRUE, sliders[i].get(layer));
+        updateLabel(i);
+        EnableWindow(sliderHwnds[i], i < areaSlidersFrom || hasArea);
+        EnableWindow(labelHwnds[i], i < areaSlidersFrom || hasArea);
+    }
 
     int tempIndex = 0;
     for (int i = 0; i < temperatureCount; i++) {
@@ -216,12 +237,90 @@ static void syncFromConfig() {
     SendMessage(temperatureCombo, CB_SETCURSEL, tempIndex, 0);
 
     updateProfileStatus();
+    syncing = false;
 }
 
 static void applyLayout(const Layout& layout) {
     setMonitorLayout(*current, layout);
     syncFromConfig();
     notifyChanged();
+}
+
+/* shows the area picker with the dimming off and this window out of the way */
+static bool runPicker(Layer& layer, bool adjust) {
+    const Monitor monitor = *current;
+    ShowWindow(window, SW_HIDE);
+    setDimmingPaused(true);
+    notifyChanged();
+    const bool picked = pickArea(GetModuleHandle(nullptr), monitor, layer, adjust);
+    setDimmingPaused(false);
+    notifyChanged();
+    ShowWindow(window, SW_SHOW);
+    SetForegroundWindow(window);
+    return picked;
+}
+
+static void onAddLayer() {
+    Layer layer;
+    if (!runPicker(layer, false)) return;
+    Layout layout = getMonitorLayout(*current);
+    if (layout.layers.size() >= maxLayers) return;
+
+    /* first free "Area n" */
+    for (int n = 1; layer.name.empty(); n++) {
+        std::wstring name = L"Area " + std::to_wstring(n);
+        if (std::none_of(layout.layers.begin(), layout.layers.end(),
+            [&](const Layer& l) { return l.name == name; })) layer.name = name;
+    }
+    layout.layers.push_back(layer);
+    selected = layout.layers.size() - 1;
+    applyLayout(layout);
+}
+
+static void onChangeArea() {
+    if (selected == 0) return;
+    Layer picked = getMonitorLayout(*current).layers[selected];
+    if (!runPicker(picked, true)) return;
+    /* read again: a profile may have been restored from the tray meanwhile */
+    Layout layout = getMonitorLayout(*current);
+    if (selected == 0 || selected >= layout.layers.size()) return;
+    Layer& layer = layout.layers[selected];
+    layer.x = picked.x;
+    layer.y = picked.y;
+    layer.width = picked.width;
+    layer.height = picked.height;
+    applyLayout(layout);
+}
+
+static void onDuplicateLayer() {
+    Layout layout = getMonitorLayout(*current);
+    if (selected == 0 || layout.layers.size() >= maxLayers) return;
+    Layer copy = layout.layers[selected];
+    copy.name = copy.name.substr(0, 90) + L" copy";
+    layout.layers.insert(layout.layers.begin() + selected + 1, copy);
+    selected++;
+    applyLayout(layout);
+}
+
+static void onDeleteLayer() {
+    Layout layout = getMonitorLayout(*current);
+    if (selected == 0) return;
+    std::wstring q = L"Delete the layer \"" + layout.layers[selected].name + L"\"?";
+    if (MessageBox(window, q.c_str(), L"Delete layer", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    layout = getMonitorLayout(*current);
+    if (selected == 0 || selected >= layout.layers.size()) return;
+    layout.layers.erase(layout.layers.begin() + selected);
+    selected--;
+    applyLayout(layout);
+}
+
+static void onMoveLayer(int direction) {
+    Layout layout = getMonitorLayout(*current);
+    const size_t other = selected + direction;
+    if (selected == 0 || other == 0 || other >= layout.layers.size()) return;
+    std::swap(layout.layers[selected], layout.layers[other]);
+    selected = other;
+    applyLayout(layout);
 }
 
 static void onSaveProfile() {
@@ -328,7 +427,8 @@ static LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             for (int i = 0; i < sliderCount; i++) {
                 if (sliderHwnds[i] == source && current) {
                     Layout layout = getMonitorLayout(*current);
-                    sliders[i].set(layout, (int) SendMessage(source, TBM_GETPOS, 0, 0));
+                    if (selected >= layout.layers.size()) return 0;
+                    sliders[i].set(layout.layers[selected], (int) SendMessage(source, TBM_GETPOS, 0, 0));
                     setMonitorLayout(*current, layout);
                     updateLabel(i);
                     updateProfileStatus();
@@ -380,21 +480,51 @@ static LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                         }
                     }
                     return 0;
-                case ID_HIGHLIGHT_CHECK: {
+                case ID_LAYER_LIST:
+                    if (code == LBN_SELCHANGE) {
+                        const int row = (int) SendMessage(layerList, LB_GETCURSEL, 0, 0);
+                        const int count = (int) SendMessage(layerList, LB_GETCOUNT, 0, 0);
+                        if (row >= 0) {
+                            selected = count - 1 - row;
+                            syncFromConfig();
+                        }
+                    }
+                    else if (code == LBN_DBLCLK) {
+                        onChangeArea();
+                    }
+                    return 0;
+                case ID_LAYER_ADD: onAddLayer(); return 0;
+                case ID_LAYER_AREA: onChangeArea(); return 0;
+                case ID_LAYER_DUPLICATE: onDuplicateLayer(); return 0;
+                case ID_LAYER_DELETE: onDeleteLayer(); return 0;
+                case ID_LAYER_UP: onMoveLayer(1); return 0;
+                case ID_LAYER_DOWN: onMoveLayer(-1); return 0;
+                case ID_LAYER_NAME:
+                case ID_LAYER_VISIBLE: {
+                    if (syncing || (id == ID_LAYER_NAME && code != EN_CHANGE)) return 0;
                     Layout layout = getMonitorLayout(*current);
-                    layout.highlight = SendMessage(highlightCheck, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                    if (selected >= layout.layers.size()) return 0;
+                    Layer& layer = layout.layers[selected];
+                    if (id == ID_LAYER_NAME) {
+                        layer.name = getText(layerName);
+                    }
+                    else {
+                        layer.visible = SendMessage((HWND) lParam, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                    }
                     applyLayout(layout);
                     return 0;
                 }
                 case ID_RESET_BUTTON: {
-                    /* reset the gradient shape, keep everything else */
+                    /* reset the selected layer's gradient shape, keep everything else */
                     Layout layout = getMonitorLayout(*current);
-                    const Layout d;
-                    layout.clearRadius = d.clearRadius;
-                    layout.gradientWidth = d.gradientWidth;
-                    layout.falloff = d.falloff;
-                    layout.roundness = d.roundness;
-                    layout.stretch = d.stretch;
+                    if (selected >= layout.layers.size()) return 0;
+                    Layer& layer = layout.layers[selected];
+                    const Layer d;
+                    layer.clearRadius = d.clearRadius;
+                    layer.gradientWidth = d.gradientWidth;
+                    layer.falloff = d.falloff;
+                    layer.roundness = d.roundness;
+                    layer.stretch = d.stretch;
                     applyLayout(layout);
                     return 0;
                 }
@@ -428,6 +558,7 @@ static LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             window = nullptr;
             lastFocus = nullptr;
             profileCombo = nullptr;
+            selected = 0;
             sliderHwnds.clear();
             labelHwnds.clear();
             delete current;
@@ -458,6 +589,8 @@ namespace dimmer {
     }
 
     void showSettingsWindow(HINSTANCE instance, Monitor monitor, std::function<void()> onChange) {
+        if (isPickingArea()) return; /* busy: the window comes back when the picker closes */
+
         changed = onChange;
 
         if (current) {
@@ -501,12 +634,11 @@ namespace dimmer {
 
         const int margin = 16;
         const int contentW = 460;
-        const int rowH = 66;
-        const int slidersTop = 150;
-        const int tempTop = slidersTop + rowH * rowsPerColumn + 4;
+        const int rowH = 62;
+        const int slidersTop = 108;
         const int columnGap = 32;
         const int column2 = margin + contentW + columnGap;
-        const int clientH = tempTop + 40 + 50;
+        const int clientH = slidersTop + rowH * sliderCount + 12;
 
         RECT rc = { 0, 0, column2 + contentW + margin, clientH };
         const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -536,34 +668,56 @@ namespace dimmer {
         createChild(L"BUTTON", L"Import...", BS_PUSHBUTTON | WS_TABSTOP, margin + 386, 96, 74, 26, ID_PROFILE_IMPORT);
         createChild(L"STATIC", L"", SS_ETCHEDHORZ, margin, 132, contentW, 2, 0);
 
-        /* highlight area (second column) */
-        createChild(L"STATIC", L"Highlight area", 0, column2, 12, contentW, 20, 0, boldFont);
+        /* layers */
+        createChild(L"STATIC", L"Layers (the top one wins where they overlap)", 0, margin, 146, contentW, 20, 0, boldFont);
+        layerList = createChild(L"LISTBOX", L"", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_BORDER | WS_VSCROLL | WS_TABSTOP,
+            margin, 170, 330, 220, ID_LAYER_LIST);
+        const struct { const wchar_t* text; int id; } layerButtons[] = {
+            { L"Add area...", ID_LAYER_ADD },
+            { L"Duplicate", ID_LAYER_DUPLICATE },
+            { L"Delete layer", ID_LAYER_DELETE },
+            { L"Move up", ID_LAYER_UP },
+            { L"Move down", ID_LAYER_DOWN },
+        };
+        int buttonY = 170;
+        for (auto& b : layerButtons) {
+            createChild(L"BUTTON", b.text, BS_PUSHBUTTON | WS_TABSTOP, margin + 340, buttonY, 120, 28, b.id);
+            buttonY += 34;
+        }
         createChild(L"STATIC",
-            L"Keeps one part of the screen bright while the rest stays dimmed, for example "
-            L"a game's minimap. It is saved in the profile with everything else.",
-            0, column2, 44, contentW, 36, 0);
-        highlightCheck = createChild(L"BUTTON", L"Highlight an area of the screen", BS_AUTOCHECKBOX | WS_TABSTOP,
-            column2, 98, contentW, 22, ID_HIGHLIGHT_CHECK);
-        createChild(L"STATIC", L"", SS_ETCHEDHORZ, column2, 132, contentW, 2, 0);
+            L"Add area lets you draw a part of the screen, like a screenshot. Inside it, the "
+            L"layer's own settings replace the ones below. Profiles save all the layers.",
+            0, margin, 400, contentW, 52, 0);
+        createChild(L"STATIC", L"", SS_ETCHEDHORZ, margin, 462, contentW, 2, 0);
+
+        /* temperature: a monitor-wide setting, windows can't apply it to a part of it */
+        createChild(L"STATIC", L"Color temperature:", 0, margin, 480, 130, 20, 0);
+        temperatureCombo = createChild(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+            margin + 140, 476, 220, 300, ID_TEMPERATURE_COMBO);
+        for (int i = 0; i < temperatureCount; i++) {
+            SendMessage(temperatureCombo, CB_ADDSTRING, 0, (LPARAM) temperatureNames[i]);
+        }
+        createChild(L"STATIC", L"(applies to the whole monitor, not to one layer)", 0, margin + 140, 506, 320, 20, 0);
+
+        /* selected layer (second column) */
+        layerTitle = createChild(L"STATIC", L"", SS_ENDELLIPSIS | SS_NOPREFIX, column2, 12, contentW, 20, 0, boldFont);
+        createChild(L"STATIC", L"Name:", 0, column2, 44, 50, 20, 0);
+        syncing = true; /* creating the edit box already sends change messages */
+        layerName = createChild(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, column2 + 52, 41, 200, 24, ID_LAYER_NAME);
+        SendMessage(layerName, EM_LIMITTEXT, 100, 0);
+        createChild(L"BUTTON", L"Visible", BS_AUTOCHECKBOX | WS_TABSTOP, column2 + 266, 42, 70, 22, ID_LAYER_VISIBLE);
+        createChild(L"BUTTON", L"Change area...", BS_PUSHBUTTON | WS_TABSTOP, column2 + 340, 40, 120, 26, ID_LAYER_AREA);
+        createChild(L"STATIC", L"", SS_ETCHEDHORZ, column2, 92, contentW, 2, 0);
 
         /* sliders */
         for (int i = 0; i < sliderCount; i++) {
-            int x = (i < rowsPerColumn) ? margin : column2;
-            int y = slidersTop + (i % rowsPerColumn) * rowH;
-            labelHwnds.push_back(createChild(L"STATIC", L"", 0, x, y, contentW, 34, 0));
+            int y = slidersTop + i * rowH;
+            labelHwnds.push_back(createChild(L"STATIC", L"", 0, column2, y, contentW, 34, 0));
             HWND tb = createChild(TRACKBAR_CLASS, L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                x - 4, y + 34, contentW + 8, 28, ID_SLIDER_BASE + i);
+                column2 - 4, y + 32, contentW + 8, 26, ID_SLIDER_BASE + i);
             SendMessage(tb, TBM_SETRANGE, TRUE, MAKELPARAM(sliders[i].min, sliders[i].max));
             SendMessage(tb, TBM_SETPAGESIZE, 0, std::max(1, (sliders[i].max - sliders[i].min) / 20));
             sliderHwnds.push_back(tb);
-        }
-
-        /* temperature */
-        createChild(L"STATIC", L"Color temperature:", 0, margin, tempTop + 4, 130, 20, 0);
-        temperatureCombo = createChild(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-            margin + 140, tempTop, 220, 300, ID_TEMPERATURE_COMBO);
-        for (int i = 0; i < temperatureCount; i++) {
-            SendMessage(temperatureCombo, CB_ADDSTRING, 0, (LPARAM) temperatureNames[i]);
         }
 
         int by = clientH - 42;

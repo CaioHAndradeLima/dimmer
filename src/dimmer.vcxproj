@@ -84,6 +84,7 @@
     <ClCompile Include="Overlay.cpp" />
     <ClCompile Include="TrayMenu.cpp" />
     <ClCompile Include="SettingsWindow.cpp" />
+    <ClCompile Include="AreaPicker.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Util.h" />
@@ -93,6 +94,7 @@
     <ClInclude Include="resource.h" />
     <ClInclude Include="TrayMenu.h" />
     <ClInclude Include="SettingsWindow.h" />
+    <ClInclude Include="AreaPicker.h" />
     <ClInclude Include="VignetteMath.h" />
   </ItemGroup>
   <ItemGroup>

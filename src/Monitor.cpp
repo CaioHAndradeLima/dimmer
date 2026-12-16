@@ -72,75 +72,43 @@ static MonitorOptions& options(Monitor& monitor) {
     return *monitorOptions[id];
 }
 
-static json layoutToJson(const Layout& l) {
-    json j = {
-        { "dim", l.dim },
-        { "edgeDarkness", l.edgeDarkness },
-        { "clearRadius", l.clearRadius },
-        { "gradientWidth", l.gradientWidth },
-        { "falloff", l.falloff },
-        { "roundness", l.roundness },
-        { "stretch", l.stretch },
-        { "temperature", l.temperature },
-    };
-    j["highlight"] = {
-        { "enabled", l.highlight },
-        { "light", l.hlLight },
-        { "x", l.hlX },
-        { "y", l.hlY },
-        { "width", l.hlW },
-        { "height", l.hlH },
-        { "softness", l.hlSoft },
-        { "roundness", l.hlRoundness },
-    };
+static json layoutToJson(const Layout& layout) {
+    json layers = json::array();
+    for (auto& l : layout.layers) {
+        layers.push_back({
+            { "name", u16to8(l.name) },
+            { "visible", l.visible },
+            { "x", l.x },
+            { "y", l.y },
+            { "width", l.width },
+            { "height", l.height },
+            { "corners", l.corners },
+            { "softness", l.softness },
+            { "dim", l.dim },
+            { "edgeDarkness", l.edgeDarkness },
+            { "clearRadius", l.clearRadius },
+            { "gradientWidth", l.gradientWidth },
+            { "falloff", l.falloff },
+            { "roundness", l.roundness },
+            { "stretch", l.stretch },
+        });
+    }
+    json j;
+    j["temperature"] = layout.temperature;
+    j["layers"] = layers;
     return j;
 }
 
-static Layout layoutFromJson(const json& j) {
-    Layout d, l;
-
-    if (j.find("dim") == j.end() && j.find("opacity") != j.end()) {
-        /* config from an older version: "opacity" + "shape". shape 1 meant the
-        opacity was the gradient's edge darkness, otherwise a whole-screen dim. */
-        float opacity = j.value<float>("opacity", d.dim);
-        if (j.value<int>("shape", 0) != 0) {
-            l.dim = 0.0f;
-            l.edgeDarkness = opacity;
-        }
-        else {
-            l.dim = opacity;
-            l.edgeDarkness = 0.0f;
-        }
-    }
-    else {
-        l.dim = j.value<float>("dim", d.dim);
-        l.edgeDarkness = j.value<float>("edgeDarkness", d.edgeDarkness);
-    }
-
-    l.clearRadius = j.value<float>("clearRadius", d.clearRadius);
-    l.gradientWidth = j.value<float>("gradientWidth", d.gradientWidth);
-    l.falloff = j.value<float>("falloff", d.falloff);
-    l.roundness = j.value<float>("roundness", d.roundness);
-    l.stretch = j.value<float>("stretch", d.stretch);
-    l.temperature = j.value<int>("temperature", d.temperature);
-
-    auto h = j.find("highlight");
-    if (h != j.end() && h->is_object()) {
-        l.highlight = h->value<bool>("enabled", d.highlight);
-        l.hlLight = h->value<float>("light", d.hlLight);
-        l.hlX = h->value<float>("x", d.hlX);
-        l.hlY = h->value<float>("y", d.hlY);
-        l.hlW = h->value<float>("width", d.hlW);
-        l.hlH = h->value<float>("height", d.hlH);
-        l.hlSoft = h->value<float>("softness", d.hlSoft);
-        l.hlRoundness = h->value<float>("roundness", d.hlRoundness);
-    }
-    return l;
-}
-
-/* files shared by other people can contain anything; keep values usable */
-static Layout sanitize(Layout l) {
+/* shared and hand-edited files can contain anything; keep values usable */
+static void sanitize(Layer& l) {
     auto limit = [](float& v, float lo, float hi) { v = std::min(hi, std::max(lo, v)); };
+    l.name = l.name.substr(0, 100);
+    limit(l.x, 0.0f, 0.999f);
+    limit(l.y, 0.0f, 0.999f);
+    limit(l.width, 0.001f, 1.0f);
+    limit(l.height, 0.001f, 1.0f);
+    limit(l.corners, 0.0f, 1.0f);
+    limit(l.softness, 0.0f, 0.3f);
     limit(l.dim, 0.0f, 0.94f);
     limit(l.edgeDarkness, 0.0f, 1.0f);
     limit(l.clearRadius, 0.0f, 3.0f);
@@ -148,31 +116,127 @@ static Layout sanitize(Layout l) {
     limit(l.falloff, 0.25f, 4.0f);
     limit(l.roundness, 0.0f, 1.0f);
     limit(l.stretch, 0.0f, 1.0f);
-    limit(l.hlLight, 0.0f, 1.0f);
-    limit(l.hlX, 0.0f, 1.0f);
-    limit(l.hlY, 0.0f, 1.0f);
-    limit(l.hlW, 0.01f, 1.0f);
-    limit(l.hlH, 0.01f, 1.0f);
-    limit(l.hlSoft, 0.0f, 0.3f);
-    limit(l.hlRoundness, 0.0f, 1.0f);
-    if (l.temperature != -1) {
-        l.temperature = std::min(6000, std::max(4500, l.temperature));
+}
+
+/* the look of a layer; missing values keep what the layer already has */
+static void readLook(const json& j, Layer& l) {
+    l.dim = j.value<float>("dim", l.dim);
+    l.edgeDarkness = j.value<float>("edgeDarkness", l.edgeDarkness);
+    l.clearRadius = j.value<float>("clearRadius", l.clearRadius);
+    l.gradientWidth = j.value<float>("gradientWidth", l.gradientWidth);
+    l.falloff = j.value<float>("falloff", l.falloff);
+    l.roundness = j.value<float>("roundness", l.roundness);
+    l.stretch = j.value<float>("stretch", l.stretch);
+}
+
+/* before layers (up to v0.6) a layout was one flat look, plus an optional highlight */
+static void readOldLayout(const json& j, Layout& layout) {
+    Layer& base = layout.layers[0];
+    readLook(j, base);
+
+    if (j.find("dim") == j.end() && j.find("opacity") != j.end()) {
+        /* oldest format: "opacity" + "shape". shape 1 meant the opacity was the
+        gradient's edge darkness, otherwise a whole-screen dim. */
+        const float opacity = j.value<float>("opacity", base.dim);
+        const bool gradient = j.value<int>("shape", 0) != 0;
+        base.dim = gradient ? 0.0f : opacity;
+        base.edgeDarkness = gradient ? opacity : 0.0f;
     }
-    return l;
+
+    auto h = j.find("highlight");
+    if (h != j.end() && h->is_object() && h->value<bool>("enabled", false)) {
+        Layer l;
+        l.name = L"Highlight";
+        l.x = h->value<float>("x", 0.01f);
+        l.width = h->value<float>("width", 0.16f);
+        l.height = h->value<float>("height", 0.22f);
+        l.y = 1.0f - h->value<float>("y", 0.02f) - l.height; /* was from the bottom */
+        l.softness = h->value<float>("softness", 0.04f);
+        l.corners = h->value<float>("roundness", 0.2f);
+        l.dim = (1.0f - h->value<float>("light", 1.0f)) * std::max(base.dim, base.edgeDarkness);
+        layout.layers.push_back(l);
+    }
+}
+
+static Layout layoutFromJson(const json& j) {
+    Layout layout;
+    layout.temperature = j.value<int>("temperature", -1);
+    if (layout.temperature != -1) {
+        layout.temperature = std::min(6000, std::max(4500, layout.temperature));
+    }
+
+    auto layers = j.find("layers");
+    if (layers != j.end() && layers->is_array()) {
+        for (size_t i = 0; i < layers->size() && i < maxLayers; i++) {
+            const json& e = (*layers)[i];
+            Layer l;
+            l.name = u8to16(e.value("name", std::string("Layer")));
+            l.visible = e.value<bool>("visible", true);
+            l.x = e.value<float>("x", l.x);
+            l.y = e.value<float>("y", l.y);
+            l.width = e.value<float>("width", l.width);
+            l.height = e.value<float>("height", l.height);
+            l.corners = e.value<float>("corners", l.corners);
+            l.softness = e.value<float>("softness", l.softness);
+            readLook(e, l);
+            if (i == 0) {
+                layout.layers[0] = l;
+            }
+            else {
+                layout.layers.push_back(l);
+            }
+        }
+    }
+    else {
+        readOldLayout(j, layout);
+    }
+
+    for (auto& l : layout.layers) {
+        sanitize(l);
+    }
+    return layout;
 }
 
 namespace dimmer {
+    Layout::Layout() {
+        Layer base;
+        base.name = L"Whole screen";
+        base.dim = 0.3f;
+        layers.push_back(base);
+    }
+
+    static bool sameLayer(const Layer& a, const Layer& b, float tolerance, float falloffTolerance) {
+        auto same = [](float x, float y, float t) { return std::fabs(x - y) <= t; };
+        const float areaTolerance = std::min(tolerance, 0.0001f); /* picked by the pixel */
+        return a.name == b.name && a.visible == b.visible &&
+            same(a.x, b.x, areaTolerance) && same(a.y, b.y, areaTolerance) &&
+            same(a.width, b.width, areaTolerance) && same(a.height, b.height, areaTolerance) &&
+            same(a.corners, b.corners, tolerance) && same(a.softness, b.softness, std::min(tolerance, 0.002f)) &&
+            same(a.dim, b.dim, tolerance) && same(a.edgeDarkness, b.edgeDarkness, tolerance) &&
+            same(a.clearRadius, b.clearRadius, tolerance) &&
+            same(a.gradientWidth, b.gradientWidth, tolerance) &&
+            same(a.falloff, b.falloff, falloffTolerance) &&
+            same(a.roundness, b.roundness, tolerance) && same(a.stretch, b.stretch, tolerance);
+    }
+
+    bool Layer::operator==(const Layer& o) const {
+        return sameLayer(*this, o, 0.0f, 0.0f);
+    }
+
+    bool Layer::approximately(const Layer& o) const {
+        return sameLayer(*this, o, 0.006f, 0.03f);
+    }
+
     bool Layout::approximately(const Layout& o) const {
-        auto similar = [](float a, float b) { return std::fabs(a - b) < 0.006f; };
-        return similar(dim, o.dim) && similar(edgeDarkness, o.edgeDarkness) &&
-            similar(clearRadius, o.clearRadius) && similar(gradientWidth, o.gradientWidth) &&
-            std::fabs(falloff - o.falloff) < 0.03f && similar(roundness, o.roundness) &&
-            similar(stretch, o.stretch) && temperature == o.temperature &&
-            highlight == o.highlight && (!highlight || (
-                similar(hlLight, o.hlLight) && similar(hlSoft, o.hlSoft) && similar(hlRoundness, o.hlRoundness) &&
-                /* position sliders move in 0.1% steps */
-                std::fabs(hlX - o.hlX) < 0.0006f && std::fabs(hlY - o.hlY) < 0.0006f &&
-                std::fabs(hlW - o.hlW) < 0.0006f && std::fabs(hlH - o.hlH) < 0.0006f));
+        if (layers.size() != o.layers.size() || temperature != o.temperature) {
+            return false;
+        }
+        for (size_t i = 0; i < layers.size(); i++) {
+            if (!layers[i].approximately(o.layers[i])) {
+                return false;
+            }
+        }
+        return true;
     }
 
     std::vector<Monitor> queryMonitors() {
@@ -197,11 +261,11 @@ namespace dimmer {
     }
 
     float getMonitorOpacity(Monitor& monitor) {
-        return options(monitor).layout.dim;
+        return options(monitor).layout.layers[0].dim;
     }
 
     void setMonitorOpacity(Monitor& monitor, float opacity) {
-        options(monitor).layout.dim = opacity;
+        options(monitor).layout.layers[0].dim = opacity;
         saveConfig();
     }
 
@@ -262,7 +326,7 @@ namespace dimmer {
             for (auto it = p->begin(); it != p->end(); ++it) {
                 std::wstring name = u8to16(it.key()).substr(0, 100);
                 if (!name.empty() && it.value().is_object()) {
-                    incoming[name] = sanitize(layoutFromJson(it.value()));
+                    incoming[name] = layoutFromJson(it.value());
                 }
             }
         }
