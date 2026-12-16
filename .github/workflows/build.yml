@@ -17,3 +17,12 @@ jobs:
         with:
           name: dimmer
           path: src\Release\dimmer.exe
+      - name: UI test (real mouse and keyboard)
+        run: |
+          pip install pillow
+          python scripts/ui_test.py src\Release\dimmer.exe shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-test-screenshots
+          path: shots
