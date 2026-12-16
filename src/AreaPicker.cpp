@@ -151,6 +151,25 @@ static RECT dragged(const RECT& from, int drag, int dx, int dy) {
     return r;
 }
 
+static void dragTo(POINT p) {
+    if (picker->drag == DRAW) {
+        const LONG x = std::min((LONG) picker->width, std::max(0L, p.x));
+        const LONG y = std::min((LONG) picker->height, std::max(0L, p.y));
+        picker->sel = {
+            std::min(x, picker->start.x), std::min(y, picker->start.y),
+            std::max(x, picker->start.x), std::max(y, picker->start.y)
+        };
+    }
+    else if (picker->drag) {
+        picker->sel = dragged(picker->before, picker->drag,
+            p.x - picker->start.x, p.y - picker->start.y);
+    }
+    else {
+        return;
+    }
+    paint();
+}
+
 static void finish(bool accepted) {
     if (accepted && !valid(picker->sel)) return; /* nothing selected yet */
     picker->accepted = accepted;
@@ -181,24 +200,12 @@ static LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             return 0;
 
         case WM_MOUSEMOVE:
-            if (picker->drag == DRAW) {
-                const LONG x = std::min((LONG) picker->width, std::max(0L, p.x));
-                const LONG y = std::min((LONG) picker->height, std::max(0L, p.y));
-                picker->sel = {
-                    std::min(x, picker->start.x), std::min(y, picker->start.y),
-                    std::max(x, picker->start.x), std::max(y, picker->start.y)
-                };
-                paint();
-            }
-            else if (picker->drag) {
-                picker->sel = dragged(picker->before, picker->drag,
-                    p.x - picker->start.x, p.y - picker->start.y);
-                paint();
-            }
+            dragTo(p);
             return 0;
 
         case WM_LBUTTONUP:
             if (picker->drag) {
+                dragTo(p); /* windows may skip the last mouse move before the release */
                 if (!valid(picker->sel)) {
                     picker->sel = picker->before; /* just a click, keep the old one */
                     paint();
