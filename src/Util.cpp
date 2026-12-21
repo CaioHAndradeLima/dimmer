@@ -94,13 +94,25 @@ namespace dimmer {
         size_t written = str.empty() ? 1 : fwrite(str.c_str(), str.size(), 1, f); /* counts items, not bytes */
         bool ok = (written == 1) && fflush(f) == 0;
         ok = (fclose(f) == 0) && ok;
-        if (ok) {
-            ok = MoveFileEx(temp.c_str(), fn.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-        }
         if (!ok) {
             DeleteFile(temp.c_str());
+            return false;
         }
-        return ok;
+        /* another program (an editor, antivirus) may have the file open for a moment */
+        for (int i = 0; i < 10; i++) {
+            if (MoveFileEx(temp.c_str(), fn.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                return true;
+            }
+            Sleep(20);
+        }
+        /* still busy: write it in place rather than lose the change */
+        DeleteFile(temp.c_str());
+        f = _wfopen(fn.c_str(), L"wb");
+        if (!f) {
+            return false;
+        }
+        written = str.empty() ? 1 : fwrite(str.c_str(), str.size(), 1, f);
+        return (fclose(f) == 0) && written == 1;
     }
 
     std::wstring getDataDirectory() {

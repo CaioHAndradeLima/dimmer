@@ -112,6 +112,18 @@ def wait(fn, seconds=5):
     return None
 
 
+def read_json(path):
+    """dimmer replaces its config file in one step; a read at that moment can be refused"""
+    for _ in range(50):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except (PermissionError, json.JSONDecodeError):
+            time.sleep(0.05)
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
 def check(ok, what):
     print(("PASS  " if ok else "FAIL  ") + what, flush=True)
     if not ok:
@@ -141,8 +153,7 @@ def run(poll):
         }, f)
 
     def config():
-        with open(cfg, encoding="utf-8") as f:
-            return json.load(f)
+        return read_json(cfg)
 
     def profiles():
         return config().get("profiles", {})
@@ -467,8 +478,7 @@ def run_copies():
     env = dict(os.environ, APPDATA=appdata)
 
     def profiles():
-        with open(cfg, encoding="utf-8") as f:
-            return json.load(f).get("profiles", {})
+        return read_json(cfg).get("profiles", {})
 
     def start():
         p = subprocess.Popen([EXE], env=env)
