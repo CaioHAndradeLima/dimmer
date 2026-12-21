@@ -519,8 +519,120 @@ def run_copies():
                 p.wait()
 
 
+# a borderless full-screen "game": an always-on-top window covering the screen
+FAKE_GAME = r"""
+import ctypes as C, time
+from ctypes import wintypes as W
+u = C.WinDLL("user32"); g = C.WinDLL("gdi32"); k = C.WinDLL("kernel32")
+u.DefWindowProcW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
+u.DefWindowProcW.restype = C.c_ssize_t
+WNDPROC = C.WINFUNCTYPE(C.c_ssize_t, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
+class WNDCLASS(C.Structure):
+    _fields_ = [("style", W.UINT), ("proc", WNDPROC), ("a", C.c_int), ("b", C.c_int), ("inst", W.HINSTANCE),
+                ("icon", W.HICON), ("cursor", W.HANDLE), ("bg", W.HBRUSH), ("menu", W.LPCWSTR), ("name", W.LPCWSTR)]
+proc = WNDPROC(lambda h, m, w, l: u.DefWindowProcW(h, m, w, l))
+inst = k.GetModuleHandleW(None)
+g.CreateSolidBrush.restype = W.HBRUSH
+u.RegisterClassW(C.byref(WNDCLASS(0, proc, 0, 0, inst, None, None, g.CreateSolidBrush(0xFFFFFF), None, "FakeGame")))
+u.CreateWindowExW.restype = W.HWND
+u.CreateWindowExW.argtypes = [W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD, C.c_int, C.c_int, C.c_int, C.c_int,
+                              W.HWND, W.HMENU, W.HINSTANCE, W.LPVOID]
+h = u.CreateWindowExW(0x8, "FakeGame", "Fake game", 0x90000000, 0, 0,
+                      u.GetSystemMetrics(0), u.GetSystemMetrics(1), None, None, inst, None)
+u.SetWindowPos.argtypes = [W.HWND, W.HWND, C.c_int, C.c_int, C.c_int, C.c_int, W.UINT]
+u.SetWindowPos(h, W.HWND(-1), 0, 0, 0, 0, 3)  # HWND_TOPMOST
+msg = W.MSG()
+end = time.time() + 30
+while time.time() < end:
+    while u.PeekMessageW(C.byref(msg), None, 0, 0, 1):
+        u.TranslateMessage(C.byref(msg)); u.DispatchMessageW(C.byref(msg))
+    time.sleep(0.02)
+"""
+
+
+def run_health():
+    print("--- the dimming comes back when windows drops it", flush=True)
+    from PIL import ImageGrab
+    appdata = tempfile.mkdtemp()
+    os.makedirs(os.path.join(appdata, "dimmer"))
+    log = os.path.join(appdata, "dimmer", "dimmer.log")
+    sw, sh = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+    u.ShowWindow.argtypes = [W.HWND, C.c_int]
+    u.IsWindowVisible.argtypes = [W.HWND]
+    u.GetWindowLongW.argtypes = [W.HWND, C.c_int]
+    u.SetWindowPos.argtypes = [W.HWND, W.HWND, C.c_int, C.c_int, C.c_int, C.c_int, W.UINT]
+    u.GetWindow.restype = W.HWND
+    u.GetWindow.argtypes = [W.HWND, W.UINT]
+    u.GetTopWindow.restype = W.HWND
+
+    def light():
+        time.sleep(0.4)
+        img = ImageGrab.grab(include_layered_windows=True)
+        return sum(img.getpixel((sw // 2, sh // 2))[:3])
+
+    def log_has(text):
+        try:
+            with open(log, encoding="utf-8") as f:
+                return text in f.read()
+        except OSError:
+            return False
+
+    def above(a, b):
+        """is window a above window b"""
+        h = u.GetTopWindow(None)
+        while h:
+            if h == a:
+                return True
+            if h == b:
+                return False
+            h = u.GetWindow(h, 2)  # GW_HWNDNEXT
+        return False
+
+    proc = subprocess.Popen([EXE], env=dict(os.environ, APPDATA=appdata))
+    game = None
+    try:
+        overlay = wait(lambda: u.FindWindowW("DimmerOverlayClass", None))
+        if not check(bool(overlay), "the dimming window exists"):
+            return
+        time.sleep(1)
+        check(log_has("started dimmer v"), "the log records the start")
+
+        # the white fake game first, so the screen is bright where we measure
+        game = subprocess.Popen([sys.executable, "-c", FAKE_GAME])
+        found = wait(lambda: u.FindWindowW("FakeGame", None))
+        time.sleep(0.5)
+        u.SetWindowPos(found, W.HWND(-1), 0, 0, 0, 0, 0x13)  # topmost, above the dimming
+        check(above(found, overlay), "(setup) the full-screen window is above the dimming")
+        check(bool(wait(lambda: above(overlay, found), 5)), "the dimming goes back above a full-screen game window")
+        dim = light()
+        print("      light with dimming:", dim)
+        check(dim < 3 * 255 * 0.85, "the full-screen window is dimmed")
+        check(log_has("full-screen window was above"), "the log says what happened")
+
+        u.ShowWindow(overlay, 0)  # SW_HIDE
+        check(light() > dim + 40, "(setup) hiding the dimming window brightens the screen")
+        check(bool(wait(lambda: u.IsWindowVisible(overlay), 5)), "a hidden dimming window is shown again")
+        check(abs(light() - dim) < 12, "the screen is dimmed again")
+
+        u.SetWindowPos(overlay, W.HWND(-2), 0, 0, 0, 0, 0x13)  # HWND_NOTOPMOST
+        check(bool(wait(lambda: u.GetWindowLongW(overlay, -20) & 0x8, 5)), "the dimming window becomes always-on-top again")
+
+        u.SetWindowPos(overlay, None, 0, 0, 200, 200, 0x14)  # resize it
+        check(bool(wait(lambda: rect(overlay).right - rect(overlay).left == sw, 5)), "a resized dimming window covers the screen again")
+        check(abs(light() - dim) < 12, "and dims the screen like before")
+        check(proc.poll() is None, "dimmer is still running")
+    finally:
+        for p in (game, proc):
+            if p and p.poll() is None:
+                p.kill()
+                p.wait()
+    with open(log, encoding="utf-8") as f:
+        print("      log:\n        " + f.read().strip().replace("\n", "\n        "))
+
+
 for mode in (False, True):
     run(mode)
 run_copies()
+run_health()
 print("\n%d failure(s)" % len(failures))
 sys.exit(1 if failures else 0)

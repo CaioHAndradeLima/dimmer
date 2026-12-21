@@ -40,6 +40,8 @@ namespace dimmer {
     extern std::string fileToString(const std::wstring& fn);
     extern bool stringToFile(const std::wstring& fn, const std::string& contents);
     extern std::wstring getDataDirectory();
+    /* appends a timestamped line to %APPDATA%\dimmer\dimmer.log (kept small) */
+    extern void writeLog(const std::wstring& line);
     extern std::string u16to8(const std::wstring& input);
     extern std::wstring u8to16(const std::string& input);
 }

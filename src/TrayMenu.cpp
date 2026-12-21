@@ -33,6 +33,8 @@
 //////////////////////////////////////////////////////////////////////////////
 
 #include "TrayMenu.h"
+#include "Overlay.h"
+#include "Util.h"
 #include "Monitor.h"
 #include "SettingsWindow.h"
 #include "resource.h"
@@ -215,6 +217,7 @@ TrayMenu::TrayMenu(HINSTANCE instance, MonitorsChanged callback) {
         SWP_FRAMECHANGED | SWP_SHOWWINDOW);
 
     this->initIcon();
+    this->updateTip();
 
     this->notify();
 }
@@ -240,11 +243,22 @@ void TrayMenu::initIcon() {
     static const std::wstring title =
         std::wstring(L"dimmer") + L" - " + std::wstring(version);
 
-    ::wcscpy_s(this->iconData.szTip, 255, title.c_str());
+    ::wcscpy_s(this->iconData.szTip, 128, title.c_str());
 
     Shell_NotifyIcon(NIM_ADD, &this->iconData);
     this->iconData.uVersion = NOTIFYICON_VERSION;
     Shell_NotifyIcon(NIM_SETVERSION, &this->iconData);
+}
+
+void TrayMenu::updateTip() {
+    std::wstring tip = std::wstring(L"dimmer ") + version;
+    if (!isDimmerEnabled()) {
+        tip += L" - dimming is OFF (middle-click the icon to turn it on)";
+    }
+    NOTIFYICONDATA data = this->iconData;
+    data.uFlags = NIF_TIP;
+    ::wcsncpy_s(data.szTip, tip.c_str(), _TRUNCATE);
+    Shell_NotifyIcon(NIM_MODIFY, &data);
 }
 
 void TrayMenu::showMessage(const std::wstring& title, const std::wstring& text) {
@@ -302,6 +316,7 @@ LRESULT CALLBACK TrayMenu::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
             if (type == WM_MBUTTONUP) {
                 if ((instance->middleFlags & MiddleProcessed) == 0) {
+                    writeLog(L"middle-click on the tray icon:");
                     setDimmerEnabled(!isDimmerEnabled());
                     instance->notify();
                 }
@@ -396,9 +411,39 @@ LRESULT CALLBACK TrayMenu::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
 
         case WM_DISPLAYCHANGE: {
+            writeLog(L"display settings changed");
             hwndToInstance.find(hwnd)->second->notify();
+            invalidateAllOverlays();
             break;
         }
+
+        case WM_POWERBROADCAST: {
+            if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
+                writeLog(L"woke up from sleep");
+                hwndToInstance.find(hwnd)->second->notify();
+                invalidateAllOverlays();
+            }
+            break;
+        }
+
+        case WM_DWMCOMPOSITIONCHANGED: {
+            writeLog(L"desktop composition changed");
+            invalidateAllOverlays();
+            break;
+        }
+    }
+
+    /* explorer restarted (it crashed, or was updated): the tray icon is gone */
+    static const UINT taskbarCreated = RegisterWindowMessage(L"TaskbarCreated");
+    if (msg == taskbarCreated && taskbarCreated != 0) {
+        auto it = hwndToInstance.find(hwnd);
+        if (it != hwndToInstance.end()) {
+            writeLog(L"the taskbar restarted, added the tray icon again");
+            it->second->initIcon();
+            it->second->updateTip();
+            invalidateAllOverlays();
+        }
+        return 0;
     }
 
     return DefWindowProc(hwnd, msg, wParam, lParam);

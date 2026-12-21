@@ -42,16 +42,24 @@ namespace dimmer {
     the screen can be seen). takes effect on the next update(). not saved. */
     void setDimmingPaused(bool paused);
 
+    /* forget what every overlay last drew, so the next update draws it again.
+    used after sleep, display and driver changes, when windows can drop it. */
+    void invalidateAllOverlays();
+
     class Overlay {
         public:
             Overlay(HINSTANCE instance, Monitor monitor);
             ~Overlay();
 
-            void update(Monitor& monitor);
+            void update(Monitor& monitor, bool redraw = false);
+            /* called every few seconds: puts back the dimming if windows hid,
+            moved or dropped it, or reset the color temperature */
+            void repair();
             void startTimer();
             void killTimer();
 
         private:
+            friend void invalidateAllOverlays();
             static LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
             void disableColorTemperature();
@@ -59,11 +67,14 @@ namespace dimmer {
             void disableBrigthnessOverlay();
             void updateBrightnessOverlay();
             void render(int x, int y, int width, int height, const Layout& layout);
+            void raiseAboveBigWindows();
 
             Monitor monitor;
             HINSTANCE instance;
             UINT_PTR timerId;
             HWND hwnd;
+            int repairStreak;
+            bool raisedAbove; /* only log the first time in a row */
 
             /* what was last drawn, so we only redraw when something changed */
             struct RenderKey {

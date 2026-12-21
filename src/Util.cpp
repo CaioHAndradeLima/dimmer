@@ -35,6 +35,8 @@
 #include <Windows.h>
 #include <ShlObj.h>
 #include "Util.h"
+#include <cstdio>
+#include <cwchar>
 
 namespace dimmer {
     std::string u16to8(const std::wstring& utf16) {
@@ -125,5 +127,29 @@ namespace dimmer {
         SHCreateDirectoryEx(nullptr, directory.c_str(), nullptr);
         delete[] buffer;
         return directory;
+    }
+
+    void writeLog(const std::wstring& line) {
+        static std::wstring filename;
+        if (filename.empty()) {
+            filename = getDataDirectory() + L"\\dimmer.log";
+        }
+        WIN32_FILE_ATTRIBUTE_DATA data = {};
+        if (GetFileAttributesEx(filename.c_str(), GetFileExInfoStandard, &data) &&
+            (data.nFileSizeHigh > 0 || data.nFileSizeLow > 512 * 1024)) {
+            std::wstring old = getDataDirectory() + L"\\dimmer.old.log";
+            MoveFileEx(filename.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+        SYSTEMTIME t = {};
+        GetLocalTime(&t);
+        wchar_t stamp[64] = {};
+        swprintf(stamp, 64, L"%04d-%02d-%02d %02d:%02d:%02d  ",
+            t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+        FILE* f = _wfopen(filename.c_str(), L"ab");
+        if (f) {
+            std::string text = u16to8(stamp + line) + "\r\n";
+            fwrite(text.c_str(), text.size(), 1, f);
+            fclose(f);
+        }
     }
 }

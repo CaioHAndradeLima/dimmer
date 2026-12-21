@@ -44,6 +44,8 @@ settings of each layer:
 
 everything (current layouts + profiles) is saved in `%APPDATA%\dimmer\config.json`. a profile is not tied to a monitor, so you can restore it onto any of them. configs from older versions are converted automatically. the file is written safely (a crash cannot leave it half-written); if it is ever damaged, dimmer loads the newest good backup and tells you.
 
+**the dimming keeps itself on.** windows can quietly drop or hide the dimming (sleep, a screen turning off and on, a game changing resolution or putting its own full-screen window on top, a graphics driver reset, explorer restarting) and it used to stay off until you changed a setting. dimmer now checks every two seconds and puts it back, along with the color temperature if windows reset it. if dimming is off on purpose (middle-click on the tray icon toggles it), the tray tooltip says so. what happens is written to `%APPDATA%\dimmer\dimmer.log`, which helps when something still goes wrong. exclusive full-screen games draw past every window, so use borderless/windowed full screen in them.
+
 **only one copy runs.** starting dimmer closes any other copy, whatever its version or folder, and dimmer also closes an older copy that starts later (for example an old `dimmer.exe` in your startup folder) and shows a notice with its path. two copies used to dim twice and overwrite each other's profiles.
 
 to preview a layout without windows: `c++ -std=c++17 -O2 -Isrc scripts/preview.cpp -o build/preview && build/preview out.pgm 3440 1440 0.9 0.5 1.0 1.0 1.0 0.5 0.3`

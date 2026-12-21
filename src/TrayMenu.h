@@ -62,11 +62,13 @@ namespace dimmer {
             };
 
             void initIcon();
+            void updateTip(); /* says when dimming is off */
 
             void notify() {
                 if (monitorsChanged) {
                     monitorsChanged();
                 }
+                updateTip();
             }
 
             static LRESULT CALLBACK windowProc(

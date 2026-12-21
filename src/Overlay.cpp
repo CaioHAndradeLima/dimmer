@@ -33,6 +33,8 @@
 //////////////////////////////////////////////////////////////////////////////
 
 #include "Overlay.h"
+#include <cstring>
+#include "Util.h"
 #include "Monitor.h"
 #include "VignetteMath.h"
 #include <algorithm>
@@ -72,6 +74,17 @@ void dimmer::setDimmingPaused(bool paused) {
     dimmingPaused = paused;
 }
 
+void dimmer::invalidateAllOverlays() {
+    std::vector<Overlay*> all; /* update() can remove entries from the map */
+    for (auto& it : hwndToOverlay) {
+        all.push_back(it.second);
+    }
+    for (auto overlay : all) {
+        Monitor monitor = overlay->monitor;
+        overlay->update(monitor, true);
+    }
+}
+
 static bool dimsAnything(const Layout& layout) {
     for (auto& l : layout.layers) {
         if (l.visible && (l.dim > 0.0f || l.edgeDarkness > 0.0f)) {
@@ -86,6 +99,8 @@ Overlay::Overlay(HINSTANCE instance, Monitor monitor)
 , monitor(monitor)
 , timerId(0)
 , hwnd(nullptr)
+, repairStreak(0)
+, raisedAbove(false)
 , lastRender({}) {
     registerClass(instance, &Overlay::windowProc);
     this->update(monitor);
@@ -133,12 +148,25 @@ static void colorTemperatureToRgb(int kelvin, float& red, float& green, float& b
     blue /= 255.0f;
 }
 
+/* the ramp we want for this monitor: identity when no temperature is set */
+static void wantedRamp(int temperature, WORD ramp[3][256]) {
+    float red = 1.0f, green = 1.0f, blue = 1.0f;
+    if (temperature != -1) {
+        temperature = std::min(6000, std::max(4500, temperature));
+        colorTemperatureToRgb(temperature, red, green, blue);
+    }
+    for (int i = 0; i < 256; i++) {
+        float brightness = i * (256.0f);
+        ramp[0][i] = (WORD) std::max(0.0f, std::min(65535.0f, brightness * red));
+        ramp[1][i] = (WORD) std::max(0.0f, std::min(65535.0f, brightness * green));
+        ramp[2][i] = (WORD) std::max(0.0f, std::min(65535.0f, brightness * blue));
+    }
+}
+
 void Overlay::disableColorTemperature() {
     HDC dc = CreateDC(nullptr, monitor.info.szDevice, nullptr, nullptr);
     if (dc) {
-        for (int i = 0; i < 256; i++) {
-            gammaRamp[0][i] = gammaRamp[1][i] = gammaRamp[2][i] = i * 256;
-        }
+        wantedRamp(-1, gammaRamp);
         SetDeviceGammaRamp(dc, gammaRamp);
         DeleteDC(dc);
     }
@@ -153,22 +181,8 @@ void Overlay::updateColorTemperature() {
     else {
         HDC dc = CreateDC(nullptr, monitor.info.szDevice, nullptr, nullptr);
         if (dc) {
-            float red = 1.0f;
-            float green = 1.0f;
-            float blue = 1.0f;
-
-            temperature = std::min(6000, std::max(4500, temperature));
-            colorTemperatureToRgb(temperature, red, green, blue);
-
-            for (int i = 0; i < 256; i++) {
-                float brightness = i * (256.0f);
-                gammaRamp[0][i] = (short)std::max(0.0f, std::min(65535.0f, brightness * red));
-                gammaRamp[1][i] = (short)std::max(0.0f, std::min(65535.0f, brightness * green));
-                gammaRamp[2][i] = (short)std::max(0.0f, std::min(65535.0f, brightness * blue));
-            }
-
+            wantedRamp(temperature, gammaRamp);
             SetDeviceGammaRamp(dc, gammaRamp);
-
             DeleteDC(dc);
         }
     }
@@ -301,10 +315,122 @@ void Overlay::render(int x, int y, int width, int height, const Layout& layout) 
     ReleaseDC(nullptr, screenDc);
 }
 
-void Overlay::update(Monitor& monitor) {
+void Overlay::update(Monitor& monitor, bool redraw) {
     this->monitor = monitor;
+    if (redraw) {
+        this->lastRender = {};
+    }
     this->updateColorTemperature();
     this->updateBrightnessOverlay();
+}
+
+void Overlay::repair() {
+    /* the color temperature: windows resets it after sleep, display changes,
+    night light, hdr... compare before setting, some drivers flicker on set. */
+    int temperature = getMonitorTemperature(monitor);
+    if (enabled(monitor) && temperature != -1) {
+        HDC dc = CreateDC(nullptr, monitor.info.szDevice, nullptr, nullptr);
+        if (dc) {
+            static WORD now[3][256], want[3][256];
+            wantedRamp(temperature, want);
+            if (GetDeviceGammaRamp(dc, now) && memcmp(now, want, sizeof(want)) != 0) {
+                writeLog(L"color temperature was reset by windows on " + monitor.getName() + L", set it again");
+                SetDeviceGammaRamp(dc, want);
+            }
+            DeleteDC(dc);
+        }
+    }
+
+    Layout layout = getMonitorLayout(this->monitor);
+    if (!enabled(monitor) || dimmingPaused || !dimsAnything(layout)) {
+        return; /* nothing should be dimmed */
+    }
+
+    std::wstring why;
+    if (!this->hwnd) {
+        why = L"the dimming window was missing";
+    }
+    else if (!IsWindow(this->hwnd)) {
+        auto it = hwndToOverlay.find(this->hwnd);
+        if (it != hwndToOverlay.end()) hwndToOverlay.erase(it);
+        this->hwnd = nullptr;
+        this->timerId = 0;
+        why = L"the dimming window was destroyed";
+    }
+    else {
+        LONG ex = GetWindowLong(this->hwnd, GWL_EXSTYLE);
+        RECT r = {};
+        GetWindowRect(this->hwnd, &r);
+        const RECT& m = monitor.info.rcMonitor;
+        if (!IsWindowVisible(this->hwnd)) {
+            why = L"the dimming window was hidden";
+        }
+        else if (!(ex & WS_EX_TOPMOST)) {
+            why = L"the dimming window was no longer on top";
+        }
+        else if (!(ex & WS_EX_LAYERED) || !(ex & WS_EX_TRANSPARENT)) {
+            why = L"the dimming window lost its style";
+            SetWindowLong(this->hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE);
+        }
+        else if (r.left != m.left || r.top != m.top || r.right != m.right || r.bottom != m.bottom) {
+            why = L"the dimming window had the wrong size or position";
+        }
+    }
+
+    if (why.empty()) {
+        this->repairStreak = 0;
+        /* also redraws if the last draw failed (lastRender is only set on success) */
+        this->updateBrightnessOverlay();
+        this->raiseAboveBigWindows();
+        return;
+    }
+
+    /* if something keeps undoing it, do not redraw every two seconds forever */
+    this->repairStreak++;
+    if (this->repairStreak > 3 && this->repairStreak % 30 != 0) {
+        return;
+    }
+    writeLog(why + L" on " + monitor.getName() + L", put it back" +
+        (this->repairStreak > 3 ? L" (it keeps happening)" : L""));
+    this->lastRender = {};
+    this->updateBrightnessOverlay();
+}
+
+/* a game in borderless fullscreen can put its own window above ours (it is
+"always on top" too), which looks exactly like dimming turning itself off.
+popup menus and small windows may stay above unless "dim popups" is on; only
+windows covering most of the screen are moved under the dimming. */
+void Overlay::raiseAboveBigWindows() {
+    if (!this->hwnd || isPollingEnabled()) {
+        return; /* "dim popups" already keeps it on top of everything */
+    }
+    const RECT& m = monitor.info.rcMonitor;
+    const long long screenArea = (long long) (m.right - m.left) * (m.bottom - m.top);
+    for (HWND above = GetWindow(this->hwnd, GW_HWNDPREV); above; above = GetWindow(above, GW_HWNDPREV)) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(above, &pid);
+        if (pid == GetCurrentProcessId() || !IsWindowVisible(above) || IsIconic(above)) {
+            continue;
+        }
+        RECT r = {}, overlap = {};
+        GetWindowRect(above, &r);
+        if (!IntersectRect(&overlap, &r, &m)) {
+            continue;
+        }
+        long long area = (long long) (overlap.right - overlap.left) * (overlap.bottom - overlap.top);
+        if (area * 10 >= screenArea * 7) {
+            wchar_t title[128] = {};
+            GetWindowText(above, title, 128);
+            if (!this->raisedAbove) {
+                writeLog(L"a full-screen window was above the dimming on " + monitor.getName() +
+                    L" (\"" + title + L"\"), moved the dimming back on top");
+            }
+            this->raisedAbove = true;
+            SetWindowPos(this->hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            return;
+        }
+    }
+    this->raisedAbove = false;
 }
 
 void Overlay::startTimer() {

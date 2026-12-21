@@ -39,6 +39,7 @@
 #include <map>
 #include <memory>
 #include <algorithm>
+#include <cwchar>
 
 #include "Monitor.h"
 #include "Overlay.h"
@@ -163,23 +164,82 @@ static void reportOtherCopies(const std::vector<OtherCopy>& closed, const std::v
 
 /* an old version (before v0.7) does not look for other copies, so one started
 after us (from startup or another folder) would run next to us. check now and then. */
-static void CALLBACK watchOtherCopies(HWND, UINT, UINT_PTR, DWORD) {
+static void watchOtherCopies() {
     if (findOtherCopies().empty()) {
         return;
     }
     std::vector<OtherCopy> closed;
     auto failed = closeOtherCopies(closed);
+    for (auto& c : closed) {
+        dimmer::writeLog(L"closed another copy of dimmer that started later: " + c.path);
+    }
     if (!closed.empty()) {
         /* it may have saved its own (older) format over ours. saving puts ours
         back, and keeps what it wrote in the backups folder. then redraw. */
         dimmer::saveConfig();
         updateOverlays(appInstance);
+        dimmer::invalidateAllOverlays();
     }
     reportOtherCopies(closed, failed);
 }
 
+static bool sameMonitors(const std::vector<dimmer::Monitor>& a, const std::vector<dimmer::Monitor>& b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); i++) {
+        const RECT& r1 = a[i].info.rcMonitor;
+        const RECT& r2 = b[i].info.rcMonitor;
+        if (a[i].getId() != b[i].getId() || r1.left != r2.left || r1.top != r2.top ||
+            r1.right != r2.right || r1.bottom != r2.bottom) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* windows can quietly drop or hide the dimming: sleep, a screen turning off and
+on, a game changing resolution, a graphics driver reset, explorer restarting.
+dimmer used to notice only some of these, and the screen went back to normal
+while it kept running. this check puts everything back within two seconds. */
+static void CALLBACK healthCheck(HWND, UINT, UINT_PTR, DWORD) {
+    static int ticks = 0;
+    ticks++;
+
+    watchOtherCopies();
+
+    auto now = dimmer::queryMonitors();
+    if (!sameMonitors(now, monitors)) {
+        std::wstring text = L"screens changed:";
+        for (auto& m : now) {
+            const RECT& r = m.info.rcMonitor;
+            text += L" " + m.getName() + L" " + std::to_wstring(r.right - r.left) + L"x" + std::to_wstring(r.bottom - r.top);
+        }
+        dimmer::writeLog(text);
+        updateOverlays(appInstance);
+    }
+
+    /* a lost drawing can not be detected, so draw again once a minute anyway */
+    if (ticks % 30 == 0) {
+        dimmer::invalidateAllOverlays();
+    }
+
+    for (auto& it : overlays) {
+        it.second->repair();
+    }
+}
+
+static LONG WINAPI onCrash(EXCEPTION_POINTERS* info) {
+    wchar_t text[128] = {};
+    swprintf(text, 128, L"CRASH: exception 0x%08lX at %p",
+        (unsigned long) info->ExceptionRecord->ExceptionCode, info->ExceptionRecord->ExceptionAddress);
+    dimmer::writeLog(text);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 int CALLBACK wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR args, int showType) {
     appInstance = instance;
+    SetUnhandledExceptionFilter(onCrash);
 
     /* the newest start wins: it closes every other copy, whatever its version or
     folder, so an update always takes over. the startup mutex makes two copies
@@ -191,6 +251,14 @@ int CALLBACK wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR args, int showT
 
     std::vector<OtherCopy> closed;
     auto failed = closeOtherCopies(closed);
+
+    {
+        wchar_t path[MAX_PATH * 2] = {};
+        GetModuleFileName(nullptr, path, MAX_PATH * 2);
+        dimmer::writeLog(std::wstring(L"started dimmer ") + dimmer::getVersion() + L" from " + path);
+        for (auto& c : closed) dimmer::writeLog(L"closed another copy of dimmer: " + c.path);
+        for (auto& c : failed) dimmer::writeLog(L"could not close another copy of dimmer: " + c.path);
+    }
 
     /* v0.7 copies quit when this one exists */
     CreateMutex(nullptr, FALSE, L"dimmer-single-instance");
@@ -211,9 +279,10 @@ int CALLBACK wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR args, int showT
     reportOtherCopies(closed, failed);
     std::wstring recovery = dimmer::takeConfigRecoveryMessage();
     if (!recovery.empty()) {
+        dimmer::writeLog(recovery);
         trayMenu.showMessage(L"dimmer settings restored from a backup", recovery);
     }
-    SetTimer(nullptr, 0, 3000, watchOtherCopies);
+    SetTimer(nullptr, 0, 2000, healthCheck);
 
     trayMenu.setPopupMenuChangedCallback([](bool visible) {
         for (auto overlay : overlays) {
@@ -235,6 +304,7 @@ int CALLBACK wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR args, int showT
     }
 
     dimmer::saveConfig();
+    dimmer::writeLog(L"exited (chosen from the tray menu)");
 
     monitors.clear();
     overlays.clear();

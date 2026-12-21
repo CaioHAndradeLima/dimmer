@@ -469,6 +469,7 @@ namespace dimmer {
 
     extern void setDimmerEnabled(bool enabled) {
         if (globalEnabled != enabled) {
+            writeLog(enabled ? L"dimming turned on" : L"dimming turned OFF");
             globalEnabled = enabled;
             saveConfig();
         }
@@ -479,6 +480,7 @@ namespace dimmer {
     }
 
     void setMonitorEnabled(Monitor& monitor, bool enabled) {
+        writeLog(L"dimming turned " + std::wstring(enabled ? L"on" : L"OFF") + L" for screen " + monitor.getName());
         options(monitor).enabled = enabled;
         saveConfig();
     }
