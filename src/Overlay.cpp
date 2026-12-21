@@ -224,17 +224,20 @@ void Overlay::updateBrightnessOverlay() {
         SetWindowLong(this->hwnd, GWL_STYLE, 0); /* removes title, borders. */
     }
 
-    int x = monitor.info.rcMonitor.left;
-    int y = monitor.info.rcMonitor.top;
-    int width = monitor.info.rcMonitor.right - x;
-    int height = monitor.info.rcMonitor.bottom - y;
-
-    this->render(x, y, width, height, layout);
+    this->drawIfChanged(layout);
 
     SetWindowPos(this->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 
     this->startTimer();
+}
+
+void Overlay::drawIfChanged(const Layout& layout) {
+    int x = monitor.info.rcMonitor.left;
+    int y = monitor.info.rcMonitor.top;
+    int width = monitor.info.rcMonitor.right - x;
+    int height = monitor.info.rcMonitor.bottom - y;
+    this->render(x, y, width, height, layout);
 }
 
 void Overlay::render(int x, int y, int width, int height, const Layout& layout) {
@@ -379,8 +382,9 @@ void Overlay::repair() {
 
     if (why.empty()) {
         this->repairStreak = 0;
-        /* also redraws if the last draw failed (lastRender is only set on success) */
-        this->updateBrightnessOverlay();
+        /* redraws if the last draw failed (lastRender is only set on success).
+        no reordering here: with "dim popups" off, popups stay above the dimming. */
+        this->drawIfChanged(layout);
         this->raiseAboveBigWindows();
         return;
     }

@@ -68,6 +68,7 @@ namespace dimmer {
             void updateBrightnessOverlay();
             void render(int x, int y, int width, int height, const Layout& layout);
             void raiseAboveBigWindows();
+            void drawIfChanged(const Layout& layout);
 
             Monitor monitor;
             HINSTANCE instance;
