@@ -36,10 +36,14 @@
 
 #include "Monitor.h"
 #include <functional>
+#include <string>
 #include <Windows.h>
 #include <Shellapi.h>
 
 namespace dimmer {
+    /* e.g. L"v0.8" */
+    const wchar_t* getVersion();
+
     class TrayMenu {
         using MonitorsChanged = std::function<void()>;
         using PopupMenuChanged = std::function<void(bool)>;
@@ -49,6 +53,7 @@ namespace dimmer {
             ~TrayMenu();
 
             void setPopupMenuChangedCallback(PopupMenuChanged callback);
+            void showMessage(const std::wstring& title, const std::wstring& text);
 
         private:
             enum {

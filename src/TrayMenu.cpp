@@ -67,7 +67,7 @@ using namespace dimmer;
 #define MENU_ID_PROFILE_MAX 899
 
 
-constexpr wchar_t version[] = L"v0.7";
+constexpr wchar_t version[] = L"v0.8";
 constexpr wchar_t className[] = L"DimmerTrayMenuClass";
 constexpr wchar_t windowTitle[] = L"DimmerTrayMenuWindow";
 constexpr int offscreen = -32000;
@@ -245,6 +245,19 @@ void TrayMenu::initIcon() {
     Shell_NotifyIcon(NIM_ADD, &this->iconData);
     this->iconData.uVersion = NOTIFYICON_VERSION;
     Shell_NotifyIcon(NIM_SETVERSION, &this->iconData);
+}
+
+void TrayMenu::showMessage(const std::wstring& title, const std::wstring& text) {
+    NOTIFYICONDATA data = this->iconData;
+    data.uFlags = NIF_INFO;
+    data.dwInfoFlags = NIIF_WARNING;
+    ::wcsncpy_s(data.szInfoTitle, title.c_str(), _TRUNCATE);
+    ::wcsncpy_s(data.szInfo, text.c_str(), _TRUNCATE);
+    Shell_NotifyIcon(NIM_MODIFY, &data);
+}
+
+const wchar_t* dimmer::getVersion() {
+    return version;
 }
 
 void TrayMenu::setPopupMenuChangedCallback(PopupMenuChanged callback) {

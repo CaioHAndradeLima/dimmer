@@ -34,6 +34,8 @@
 
 #include "Monitor.h"
 #include "Util.h"
+#include <ShlObj.h>
+#include <cwchar>
 #include <map>
 #include <memory>
 #include <cmath>
@@ -55,6 +57,64 @@ static bool globalEnabled = true;
 
 static std::wstring getConfigFilename() {
     return getDataDirectory() + L"\\config.json";
+}
+
+/* what config.json held when we last read or wrote it. if the file holds
+something else when we save, another program (an old dimmer copy) wrote it. */
+static std::string lastConfigOnDisk;
+static std::wstring recoveryMessage;
+static std::string lastSavedProfiles;
+constexpr size_t maxBackups = 40;
+
+static std::wstring timestamp(bool withTime) {
+    SYSTEMTIME t = {};
+    GetLocalTime(&t);
+    wchar_t buffer[64] = {};
+    if (withTime) {
+        swprintf(buffer, 64, L"%04d-%02d-%02d_%02d-%02d-%02d",
+            t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    }
+    else {
+        swprintf(buffer, 64, L"%04d-%02d-%02d", t.wYear, t.wMonth, t.wDay);
+    }
+    return buffer;
+}
+
+/* backup files, newest first (their names start with the date) */
+static std::vector<std::wstring> listBackups() {
+    std::vector<std::wstring> names;
+    WIN32_FIND_DATA fd = {};
+    HANDLE find = FindFirstFile((dimmer::getBackupDirectory() + L"\\config-*.json").c_str(), &fd);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                names.push_back(fd.cFileName);
+            }
+        } while (FindNextFile(find, &fd));
+        FindClose(find);
+    }
+    std::sort(names.rbegin(), names.rend());
+    return names;
+}
+
+static void pruneBackups() {
+    auto names = listBackups();
+    for (size_t i = maxBackups; i < names.size(); i++) {
+        DeleteFile((dimmer::getBackupDirectory() + L"\\" + names[i]).c_str());
+    }
+}
+
+static bool writeBackup(const std::string& contents, const std::wstring& name, bool overwrite) {
+    if (contents.empty()) {
+        return false;
+    }
+    std::wstring filename = dimmer::getBackupDirectory() + L"\\config-" + name + L".json";
+    if (!overwrite && GetFileAttributes(filename.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return true;
+    }
+    bool ok = dimmer::stringToFile(filename, contents);
+    pruneBackups();
+    return ok;
 }
 
 static BOOL CALLBACK MonitorEnumProc(HMONITOR monitor, HDC hdc, LPRECT rect, LPARAM data) {
@@ -305,40 +365,65 @@ namespace dimmer {
         saveConfig();
     }
 
-    bool exportProfile(const std::wstring& name, const std::wstring& filename) {
-        Layout layout;
-        if (!getProfile(name, layout)) {
+    bool exportProfiles(const std::vector<std::wstring>& names, const std::wstring& filename) {
+        json j = { { "profiles", json::object() } };
+        for (auto& name : names) {
+            Layout layout;
+            if (!getProfile(name, layout)) {
+                return false;
+            }
+            j["profiles"][u16to8(name)] = layoutToJson(layout);
+        }
+        if (j["profiles"].empty()) {
             return false;
         }
-        json j = { { "profiles", json::object() } };
-        j["profiles"][u16to8(name)] = layoutToJson(layout);
         return stringToFile(filename, j.dump(2));
     }
 
-    std::vector<std::wstring> importProfiles(const std::wstring& filename) {
-        std::map<std::wstring, Layout> incoming;
+    bool exportProfile(const std::wstring& name, const std::wstring& filename) {
+        return exportProfiles({ name }, filename);
+    }
+
+    bool readProfilesFile(const std::wstring& filename, std::map<std::wstring, Layout>& out) {
+        out.clear();
         try {
             json j = json::parse(fileToString(filename));
             auto p = j.find("profiles");
             if (p == j.end() || !p->is_object()) {
-                return {};
+                return false;
             }
             for (auto it = p->begin(); it != p->end(); ++it) {
                 std::wstring name = u8to16(it.key()).substr(0, 100);
                 if (!name.empty() && it.value().is_object()) {
-                    incoming[name] = layoutFromJson(it.value());
+                    out[name] = layoutFromJson(it.value());
                 }
             }
         }
         catch (...) {
-            return {}; /* all or nothing */
+            out.clear(); /* all or nothing */
         }
+        return !out.empty();
+    }
 
+    std::vector<std::wstring> conflictingProfiles(const std::map<std::wstring, Layout>& incoming) {
+        std::vector<std::wstring> result;
+        for (auto& it : incoming) {
+            auto existing = profiles.find(it.first);
+            if (existing != profiles.end() && !existing->second.approximately(it.second)) {
+                result.push_back(it.first);
+            }
+        }
+        return result;
+    }
+
+    std::vector<std::wstring> addProfiles(const std::map<std::wstring, Layout>& incoming, bool replaceSameName) {
         std::vector<std::wstring> added;
         for (auto& it : incoming) {
             std::wstring name = it.first;
-            for (int i = 2; profiles.count(name) && !profiles[name].approximately(it.second); i++) {
-                name = it.first + L" (" + std::to_wstring(i) + L")";
+            if (!replaceSameName) {
+                for (int i = 2; profiles.count(name) && !profiles[name].approximately(it.second); i++) {
+                    name = it.first + L" (" + std::to_wstring(i) + L")";
+                }
             }
             profiles[name] = it.second;
             added.push_back(name);
@@ -347,6 +432,26 @@ namespace dimmer {
             saveConfig();
         }
         return added;
+    }
+
+    std::vector<std::wstring> importProfiles(const std::wstring& filename) {
+        std::map<std::wstring, Layout> incoming;
+        if (!readProfilesFile(filename, incoming)) {
+            return {};
+        }
+        return addProfiles(incoming, false);
+    }
+
+    std::wstring getBackupDirectory() {
+        std::wstring directory = getDataDirectory() + L"\\backups";
+        SHCreateDirectoryEx(nullptr, directory.c_str(), nullptr);
+        return directory;
+    }
+
+    std::wstring takeConfigRecoveryMessage() {
+        std::wstring message = recoveryMessage;
+        recoveryMessage.clear();
+        return message;
     }
 
     bool isPollingEnabled() {
@@ -378,36 +483,94 @@ namespace dimmer {
         saveConfig();
     }
 
-    void loadConfig() {
-        std::string config = fileToString(getConfigFilename());
+    static bool applyConfig(const std::string& config) {
+        json j;
         try {
-            json j = json::parse(config);
+            j = json::parse(config);
+            if (!j.is_object()) {
+                return false;
+            }
+        }
+        catch (...) {
+            return false;
+        }
+
+        try {
+            monitorOptions.clear();
+            profiles.clear();
+
             auto m = j.find("monitors");
-            if (m != j.end()) {
+            if (m != j.end() && m->is_object()) {
                 for (auto it = (*m).begin(); it != (*m).end(); ++it) {
-                    auto options = std::make_shared<MonitorOptions>();
-                    options->layout = layoutFromJson(it.value());
-                    options->enabled = it.value().value<bool>("enabled", true);
-                    monitorOptions[u8to16(it.key())] = options;
+                    try {
+                        auto options = std::make_shared<MonitorOptions>();
+                        options->layout = layoutFromJson(it.value());
+                        options->enabled = it.value().value<bool>("enabled", true);
+                        monitorOptions[u8to16(it.key())] = options;
+                    }
+                    catch (...) {
+                        /* skip just this monitor */
+                    }
                 }
             }
 
             auto p = j.find("profiles");
-            if (p != j.end()) {
+            if (p != j.end() && p->is_object()) {
                 for (auto it = (*p).begin(); it != (*p).end(); ++it) {
-                    profiles[u8to16(it.key())] = layoutFromJson(it.value());
+                    try {
+                        profiles[u8to16(it.key())] = layoutFromJson(it.value());
+                    }
+                    catch (...) {
+                        /* skip just this profile */
+                    }
                 }
             }
 
             auto g = j.find("general");
-            if (g != j.end()) {
+            if (g != j.end() && g->is_object()) {
                 pollingEnabled = (*g).value("pollingEnabled", false);
                 globalEnabled = (*g).value("globalEnabled", true);
             }
         }
         catch (...) {
-            /* move on... */
+            /* keep what was read */
         }
+        return true;
+    }
+
+    void loadConfig() {
+        const std::wstring filename = getConfigFilename();
+        std::string config = fileToString(filename);
+        lastConfigOnDisk = config;
+
+        if (config.empty() || applyConfig(config)) {
+            /* one backup per day: a way back if something goes wrong later */
+            writeBackup(config, timestamp(false) + L"-daily", false);
+            return;
+        }
+
+        /* the file is damaged. keep it, then fall back to the newest good backup
+        instead of starting empty (the next save would erase every profile).
+        our own copies first; ones another program wrote are the last resort. */
+        writeBackup(config, timestamp(true) + L"-damaged", false);
+        std::vector<std::wstring> candidates = { L"last-saved.json" }, worse;
+        for (auto& name : listBackups()) {
+            bool foreign = name.find(L"another-program") != std::wstring::npos ||
+                name.find(L"damaged") != std::wstring::npos;
+            (foreign ? worse : candidates).push_back(name);
+        }
+        candidates.insert(candidates.end(), worse.begin(), worse.end());
+        for (auto& name : candidates) {
+            std::string backup = fileToString(getBackupDirectory() + L"\\" + name);
+            if (!backup.empty() && backup != config && applyConfig(backup)) {
+                recoveryMessage = L"The settings file was damaged, so dimmer loaded the backup " + name +
+                    L". The damaged file was kept in the backups folder.";
+                saveConfig();
+                return;
+            }
+        }
+        recoveryMessage = L"The settings file was damaged and no good backup was found. "
+            L"It was kept in the backups folder; dimmer started with default settings.";
     }
 
     void saveConfig() {
@@ -421,6 +584,16 @@ namespace dimmer {
             m[u16to8(monitor.getId())] = entry;
         }
 
+        /* keep monitors that are not connected right now (a tv, a laptop screen) */
+        for (auto& it : monitorOptions) {
+            std::string id = u16to8(it.first);
+            if (m.find(id) == m.end()) {
+                json entry = layoutToJson(it.second->layout);
+                entry["enabled"] = it.second->enabled;
+                m[id] = entry;
+            }
+        }
+
         json& p = j["profiles"];
         for (auto& it : profiles) {
             p[u16to8(it.first)] = layoutToJson(it.second);
@@ -431,6 +604,27 @@ namespace dimmer {
             { "pollingEnabled", pollingEnabled }
         };
 
-        stringToFile(getConfigFilename(), j.dump(2));
+        const std::wstring filename = getConfigFilename();
+        const std::string contents = j.dump(2);
+        const std::string onDisk = fileToString(filename);
+
+        if (onDisk == contents) {
+            lastConfigOnDisk = contents;
+        }
+        else {
+            if (!onDisk.empty() && onDisk != lastConfigOnDisk) {
+                /* someone else changed the file since we read it: keep their version */
+                writeBackup(onDisk, timestamp(true) + L"-changed-by-another-program", false);
+            }
+            if (stringToFile(filename, contents)) {
+                lastConfigOnDisk = contents;
+            }
+        }
+
+        /* a second copy, kept whenever the profiles change */
+        std::string profilesNow = p.dump();
+        if (profilesNow != lastSavedProfiles && stringToFile(getBackupDirectory() + L"\\last-saved.json", contents)) {
+            lastSavedProfiles = profilesNow;
+        }
     }
 }

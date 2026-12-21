@@ -38,6 +38,7 @@
 #include <vector>
 #include <map>
 #include <memory>
+#include <algorithm>
 
 #include "Monitor.h"
 #include "Overlay.h"
@@ -77,12 +78,122 @@ static void updateOverlays(HINSTANCE instance) {
     }
 }
 
-int CALLBACK wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR args, int showType) {
-    /* a second copy would dim everything twice. windows frees this when we exit. */
-    CreateMutex(nullptr, FALSE, L"dimmer-single-instance");
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        return 0;
+/* every dimmer version, old ones included, has a hidden tray window of this class */
+static const wchar_t trayClass[] = L"DimmerTrayMenuClass";
+
+struct OtherCopy {
+    DWORD pid;
+    std::wstring path;
+};
+
+static std::vector<OtherCopy> findOtherCopies() {
+    std::vector<OtherCopy> result;
+    HWND hwnd = nullptr;
+    while ((hwnd = FindWindowEx(nullptr, hwnd, trayClass, nullptr)) != nullptr) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid == 0 || pid == GetCurrentProcessId()) {
+            continue;
+        }
+        bool seen = false;
+        for (auto& c : result) seen = seen || c.pid == pid;
+        if (!seen) {
+            result.push_back({ pid, L"" });
+        }
     }
+    for (auto& c : result) {
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, c.pid);
+        if (process) {
+            wchar_t buffer[MAX_PATH * 2] = {};
+            DWORD size = MAX_PATH * 2;
+            if (QueryFullProcessImageName(process, 0, buffer, &size)) {
+                c.path.assign(buffer, size);
+            }
+            CloseHandle(process);
+        }
+    }
+    return result;
+}
+
+/* stops other copies without letting them save: an old version saving its
+config on exit is exactly what erases profiles. we keep everything they could
+have changed, because dimmer saves every change the moment it is made. returns
+the copies that could not be stopped (for example ones run as administrator). */
+static std::vector<OtherCopy> closeOtherCopies(std::vector<OtherCopy>& closed) {
+    std::vector<OtherCopy> failed;
+    for (auto& c : findOtherCopies()) {
+        HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, c.pid);
+        if (process && TerminateProcess(process, 0)) {
+            WaitForSingleObject(process, 3000);
+            closed.push_back(c);
+        }
+        else {
+            failed.push_back(c);
+        }
+        if (process) {
+            CloseHandle(process);
+        }
+    }
+    return failed;
+}
+
+static dimmer::TrayMenu* tray = nullptr;
+static HINSTANCE appInstance = nullptr;
+static std::vector<std::wstring> reported;
+
+static void reportOtherCopies(const std::vector<OtherCopy>& closed, const std::vector<OtherCopy>& failed) {
+    std::wstring text;
+    for (auto& c : closed) {
+        if (std::find(reported.begin(), reported.end(), c.path) != reported.end()) continue;
+        reported.push_back(c.path);
+        text += L"Closed another copy of dimmer: " + (c.path.empty() ? L"(unknown folder)" : c.path) + L"\n";
+    }
+    for (auto& c : failed) {
+        std::wstring key = L"failed:" + c.path;
+        if (std::find(reported.begin(), reported.end(), key) != reported.end()) continue;
+        reported.push_back(key);
+        text += L"Could not close another copy of dimmer (close it from its tray icon): " +
+            (c.path.empty() ? L"(unknown folder)" : c.path) + L"\n";
+    }
+    if (!text.empty() && tray) {
+        text += L"If it starts again, delete that file or remove it from startup.";
+        tray->showMessage(L"Two copies of dimmer were running", text);
+    }
+}
+
+/* an old version (before v0.7) does not look for other copies, so one started
+after us (from startup or another folder) would run next to us. check now and then. */
+static void CALLBACK watchOtherCopies(HWND, UINT, UINT_PTR, DWORD) {
+    if (findOtherCopies().empty()) {
+        return;
+    }
+    std::vector<OtherCopy> closed;
+    auto failed = closeOtherCopies(closed);
+    if (!closed.empty()) {
+        /* it may have saved its own (older) format over ours. saving puts ours
+        back, and keeps what it wrote in the backups folder. then redraw. */
+        dimmer::saveConfig();
+        updateOverlays(appInstance);
+    }
+    reportOtherCopies(closed, failed);
+}
+
+int CALLBACK wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR args, int showType) {
+    appInstance = instance;
+
+    /* the newest start wins: it closes every other copy, whatever its version or
+    folder, so an update always takes over. the startup mutex makes two copies
+    started at the same moment take turns instead of closing each other. */
+    HANDLE startup = CreateMutex(nullptr, FALSE, L"dimmer-startup");
+    if (startup) {
+        WaitForSingleObject(startup, 10000);
+    }
+
+    std::vector<OtherCopy> closed;
+    auto failed = closeOtherCopies(closed);
+
+    /* v0.7 copies quit when this one exists */
+    CreateMutex(nullptr, FALSE, L"dimmer-single-instance");
 
     InitCommonControlsEx(nullptr);
 
@@ -91,6 +202,18 @@ int CALLBACK wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR args, int showT
     dimmer::TrayMenu trayMenu(instance, [instance]() {
         updateOverlays(instance);
     });
+    tray = &trayMenu;
+
+    if (startup) {
+        ReleaseMutex(startup);
+    }
+
+    reportOtherCopies(closed, failed);
+    std::wstring recovery = dimmer::takeConfigRecoveryMessage();
+    if (!recovery.empty()) {
+        trayMenu.showMessage(L"dimmer settings restored from a backup", recovery);
+    }
+    SetTimer(nullptr, 0, 3000, watchOtherCopies);
 
     trayMenu.setPopupMenuChangedCallback([](bool visible) {
         for (auto overlay : overlays) {

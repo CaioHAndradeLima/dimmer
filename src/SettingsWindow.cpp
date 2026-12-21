@@ -1,4 +1,5 @@
 #include "SettingsWindow.h"
+#include "TrayMenu.h"
 #include "AreaPicker.h"
 #include "Overlay.h"
 #include "resource.h"
@@ -367,7 +368,7 @@ static void onDeleteProfile() {
     }
 }
 
-static bool chooseFile(bool save, std::wstring& filename) {
+static bool chooseFile(bool save, std::wstring& filename, const std::wstring& folder = L"") {
     wchar_t buffer[MAX_PATH * 4] = {};
     if (save) {
         std::wstring suggested = filename.substr(0, 100);
@@ -379,10 +380,11 @@ static bool chooseFile(bool save, std::wstring& filename) {
     OPENFILENAME ofn = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = window;
-    ofn.lpstrFilter = L"dimmer profile (*.json)\0*.json\0all files\0*.*\0";
+    ofn.lpstrFilter = L"dimmer profiles (*.json)\0*.json\0all files\0*.*\0";
     ofn.lpstrFile = buffer;
     ofn.nMaxFile = MAX_PATH * 4;
     ofn.lpstrDefExt = L"json";
+    ofn.lpstrInitialDir = folder.empty() ? nullptr : folder.c_str();
     ofn.Flags = OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST |
         (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
     if (!(save ? GetSaveFileName(&ofn) : GetOpenFileName(&ofn))) {
@@ -392,32 +394,103 @@ static bool chooseFile(bool save, std::wstring& filename) {
     return true;
 }
 
-static void onExportProfile() {
-    const std::wstring name = getText(profileCombo);
-    std::wstring filename = name;
-    if (chooseFile(true, filename) && !exportProfile(name, filename)) {
-        MessageBox(window, L"The file could not be written.", L"Export profile", MB_ICONERROR);
+#define MENU_EXPORT_ONE 1
+#define MENU_EXPORT_ALL 2
+#define MENU_IMPORT_BACKUP 3
+#define MENU_OPEN_BACKUPS 4
+
+static void exportTo(const std::vector<std::wstring>& names, std::wstring suggested) {
+    std::wstring filename = suggested;
+    if (!chooseFile(true, filename)) {
+        return;
     }
+    if (!exportProfiles(names, filename)) {
+        MessageBox(window, L"The file could not be written.", L"Export profiles", MB_ICONERROR);
+        return;
+    }
+    std::wstring text = L"Saved " + std::to_wstring(names.size()) +
+        (names.size() == 1 ? L" profile to:\n" : L" profiles to:\n") + filename +
+        L"\n\nUse Import... to load it again, on this PC or another one.";
+    MessageBox(window, text.c_str(), L"Export profiles", MB_ICONINFORMATION);
 }
 
-static void onImportProfile() {
-    std::wstring filename;
-    if (!chooseFile(false, filename)) {
+static void importFrom(const std::wstring& filename) {
+    std::map<std::wstring, Layout> incoming;
+    if (!readProfilesFile(filename, incoming)) {
+        MessageBox(window, L"That file has no valid dimmer profiles in it.", L"Import profiles", MB_ICONERROR);
         return;
     }
-    auto names = importProfiles(filename);
-    if (names.empty()) {
-        MessageBox(window, L"That file has no valid dimmer profiles in it.", L"Import profile", MB_ICONERROR);
-        return;
+
+    bool replace = false;
+    auto conflicts = conflictingProfiles(incoming);
+    if (!conflicts.empty()) {
+        std::wstring q = L"These profiles already exist with different settings:\n";
+        for (auto& name : conflicts) {
+            q += L"    " + name + L"\n";
+        }
+        q += L"\nYes = replace them with the ones from the file\n"
+             L"No = keep both (the imported ones get a number, like \"" + conflicts[0] + L" (2)\")";
+        int answer = MessageBox(window, q.c_str(), L"Import profiles", MB_YESNOCANCEL | MB_ICONQUESTION);
+        if (answer == IDCANCEL) {
+            return;
+        }
+        replace = (answer == IDYES);
     }
+
+    auto names = addProfiles(incoming, replace);
     fillProfileCombo(names[0]);
     updateProfileStatus();
     std::wstring text = L"Imported:";
     for (auto& name : names) {
         text += L"\n    " + name;
     }
-    text += L"\n\nPress Restore to apply the selected one.";
-    MessageBox(window, text.c_str(), L"Import profile", MB_ICONINFORMATION);
+    text += L"\n\nPick one in the list and press Restore to apply it.";
+    MessageBox(window, text.c_str(), L"Import profiles", MB_ICONINFORMATION);
+}
+
+/* the Export... button opens a small menu: this profile, all profiles, backups */
+static void onExportProfile() {
+    const std::wstring name = getText(profileCombo);
+    Layout layout;
+    const bool haveOne = !name.empty() && getProfile(name, layout);
+    const auto all = listProfiles();
+
+    HMENU menu = CreatePopupMenu();
+    std::wstring one = haveOne ? L"Export \"" + name + L"\"..." : L"Export this profile... (pick a saved profile first)";
+    AppendMenu(menu, haveOne ? 0 : MF_GRAYED, MENU_EXPORT_ONE, one.c_str());
+    std::wstring every = L"Export all profiles (" + std::to_wstring(all.size()) + L")...";
+    AppendMenu(menu, all.empty() ? MF_GRAYED : 0, MENU_EXPORT_ALL, every.c_str());
+    AppendMenu(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenu(menu, 0, MENU_IMPORT_BACKUP, L"Get profiles back from an automatic backup...");
+    AppendMenu(menu, 0, MENU_OPEN_BACKUPS, L"Open the backups folder");
+
+    RECT rc = {};
+    GetWindowRect(GetDlgItem(window, ID_PROFILE_EXPORT), &rc);
+    int id = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN, rc.right, rc.bottom, window, nullptr);
+    DestroyMenu(menu);
+
+    if (id == MENU_EXPORT_ONE) {
+        exportTo({ name }, name);
+    }
+    else if (id == MENU_EXPORT_ALL) {
+        exportTo(all, L"dimmer profiles");
+    }
+    else if (id == MENU_IMPORT_BACKUP) {
+        std::wstring filename;
+        if (chooseFile(false, filename, getBackupDirectory())) {
+            importFrom(filename);
+        }
+    }
+    else if (id == MENU_OPEN_BACKUPS) {
+        ShellExecute(window, L"open", getBackupDirectory().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+}
+
+static void onImportProfile() {
+    std::wstring filename;
+    if (chooseFile(false, filename)) {
+        importFrom(filename);
+    }
 }
 
 static LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -650,7 +723,7 @@ namespace dimmer {
         int w = rc.right - rc.left, h = rc.bottom - rc.top;
 
         window = CreateWindowEx(
-            WS_EX_TOPMOST, className, L"dimmer - layout & profiles", style,
+            WS_EX_TOPMOST, className, (std::wstring(L"dimmer ") + getVersion() + L" - layout & profiles").c_str(), style,
             std::max((int) work.left, (int) work.right - w - 24), std::max((int) work.top, (int) work.bottom - h - 24), w, h,
             nullptr, nullptr, instance, nullptr);
 

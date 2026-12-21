@@ -222,6 +222,9 @@ def run(poll):
         saved = profiles()["GTA VI"]
         out = os.path.join(appdata, "shared.json")
         click_window(button("Export..."))
+        time.sleep(0.5)
+        key(0x28)  # first menu item: export this profile
+        key(0x0D)
         file_dialog(out)
         settled()
         check(os.path.exists(out), tag + ": Export writes a file")
@@ -379,13 +382,135 @@ def run(poll):
         file_dialog(bad)
         settled()
         check(proc.poll() is None and "x" not in profiles(), tag + ": a broken file is refused")
+
+        # export every profile at once (a backup to keep or share)
+        everything = os.path.join(appdata, "all.json")
+        click_window(button("Export..."))
+        time.sleep(0.5)
+        for vk in (0x28, 0x28, 0x0D):  # second item: export all
+            key(vk)
+        file_dialog(everything)
+        settled()
+        with open(everything, encoding="utf-8") as f:
+            exported = json.load(f).get("profiles", {})
+        check(sorted(exported) == sorted(profiles()) and exported == profiles(), tag + ": Export all writes every profile")
+
+        # importing a profile whose name is taken: No keeps both, Yes replaces
+        other = os.path.join(appdata, "other.json")
+        with open(other, "w") as f:
+            json.dump({"profiles": {"GTA VI": {"layers": [{"name": "Whole screen", "dim": 0.75}]}}}, f)
+        before = profiles()["GTA VI"]
+        click_window(button("Import..."))
+        file_dialog(other)
+        check(bool(dialog()), tag + ": Import asks about a profile with the same name")
+        time.sleep(0.5)
+        key(ord("N"))
+        settled()
+        check(profiles()["GTA VI"] == before and abs(profiles()["GTA VI (2)"]["layers"][0]["dim"] - 0.75) < 0.001,
+              tag + ": No keeps both profiles")
+        click_window(button("Import..."))
+        file_dialog(other)
+        dialog()
+        time.sleep(0.5)
+        key(ord("Y"))
+        settled()
+        check(abs(profiles()["GTA VI"]["layers"][0]["dim"] - 0.75) < 0.001, tag + ": Yes replaces the profile")
+
+        # the import above can bring the profiles back from the exported file
+        click_window(button("Import..."))
+        file_dialog(everything)
+        dialog()
+        time.sleep(0.5)
+        key(ord("Y"))
+        settled()
+        check(profiles()["GTA VI"] == before, tag + ": importing the full export restores the profiles")
+        check(text_of(win).startswith("dimmer v"), tag + ": the window title shows the version (%r)" % text_of(win))
         shot("final-%d" % poll)
     finally:
         proc.kill()
         proc.wait()
 
 
+# pretends to be a dimmer version from before v0.7: it has dimmer's tray window
+# class and overwrites config.json in its own way, then stays running.
+FAKE_OLD_COPY = r"""
+import ctypes as C, sys, time
+from ctypes import wintypes as W
+with open(sys.argv[1], "w") as f:
+    f.write('{"profiles": {"Old copy": {"dim": 0.1}}}')
+u = C.WinDLL("user32")
+u.DefWindowProcW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
+u.DefWindowProcW.restype = C.c_ssize_t
+WNDPROC = C.WINFUNCTYPE(C.c_ssize_t, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
+class WNDCLASS(C.Structure):
+    _fields_ = [("style", W.UINT), ("proc", WNDPROC), ("a", C.c_int), ("b", C.c_int), ("inst", W.HINSTANCE),
+                ("icon", W.HICON), ("cursor", W.HANDLE), ("bg", W.HBRUSH), ("menu", W.LPCWSTR), ("name", W.LPCWSTR)]
+proc = WNDPROC(lambda h, m, w, l: u.DefWindowProcW(h, m, w, l))
+inst = C.WinDLL("kernel32").GetModuleHandleW(None)
+u.RegisterClassW(C.byref(WNDCLASS(0, proc, 0, 0, inst, None, None, None, None, "DimmerTrayMenuClass")))
+u.CreateWindowExW.restype = W.HWND
+u.CreateWindowExW.argtypes = [W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD, C.c_int, C.c_int, C.c_int, C.c_int,
+                              W.HWND, W.HMENU, W.HINSTANCE, W.LPVOID]
+u.CreateWindowExW(0, "DimmerTrayMenuClass", "old dimmer", 0, 0, 0, 0, 0, None, None, inst, None)
+time.sleep(60)
+"""
+
+
+def run_copies():
+    print("--- other copies and backups", flush=True)
+    appdata = tempfile.mkdtemp()
+    cfg = os.path.join(appdata, "dimmer", "config.json")
+    backups = os.path.join(appdata, "dimmer", "backups")
+    os.makedirs(os.path.dirname(cfg))
+    with open(cfg, "w") as f:
+        json.dump({"profiles": {"Keep": {"layers": [{"name": "Whole screen", "dim": 0.5}]}}}, f)
+    env = dict(os.environ, APPDATA=appdata)
+
+    def profiles():
+        with open(cfg, encoding="utf-8") as f:
+            return json.load(f).get("profiles", {})
+
+    def start():
+        p = subprocess.Popen([EXE], env=env)
+        wait(lambda: u.FindWindowW("DimmerTrayMenuClass", None))
+        time.sleep(1.5)
+        return p
+
+    running = []
+    try:
+        first = start()
+        running.append(first)
+        second = start()
+        running.append(second)
+        check(wait(lambda: first.poll() is not None) and second.poll() is None,
+              "starting dimmer again closes the copy that was running and keeps the new one")
+
+        fake = subprocess.Popen([sys.executable, "-c", FAKE_OLD_COPY, cfg])
+        running.append(fake)
+        check(bool(wait(lambda: fake.poll() is not None, 10)), "an old copy that starts later is closed")
+        time.sleep(1)
+        check("Keep" in profiles() and "Old copy" not in profiles(), "the profiles the old copy erased are written back")
+        names = os.listdir(backups)
+        print("      backups:", names)
+        check(any("changed-by-another-program" in n for n in names), "what the old copy wrote is kept as a backup")
+        check(any(n.endswith("-daily.json") for n in names) and "last-saved.json" in names, "daily and last-saved backups exist")
+
+        second.kill()
+        second.wait()
+        with open(cfg, "w") as f:
+            f.write('{"profiles": {"Keep": ')  # cut off in the middle
+        running.append(start())
+        check("Keep" in profiles(), "a damaged settings file is replaced by the newest good backup")
+        check(any("damaged" in n for n in os.listdir(backups)), "the damaged file is kept in the backups folder")
+    finally:
+        for p in running:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+
+
 for mode in (False, True):
     run(mode)
+run_copies()
 print("\n%d failure(s)" % len(failures))
 sys.exit(1 if failures else 0)

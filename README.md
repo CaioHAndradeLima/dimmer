@@ -20,7 +20,8 @@ tray icon → pick a monitor →
 | control | what it does |
 |---|---|
 | **profile** box + **restore / save / delete** | pick a saved profile to restore or delete it, or type a new name and press save. a profile stores all the layers (saving under an existing name asks before overwriting) |
-| **export / import** | export writes the selected profile to a `.json` file you can share; import adds the profiles from such a file (it never overwrites yours) |
+| **export / import** | **Export...** opens a menu: export the selected profile, or **all profiles** at once, to a `.json` file anywhere (to share, or to keep as a backup). **Import...** adds the profiles from such a file; if a profile with the same name but different settings exists, it asks whether to replace it or keep both |
+| **backups** | dimmer keeps automatic backups in `%APPDATA%\dimmer\backups` (Export... → *Open the backups folder*, or *Get profiles back from an automatic backup...*): one per day, `last-saved.json` after every profile change, and a copy whenever another program changed the settings file |
 | **add area / change area** | draw or adjust a layer's area: drag to draw, drag the edges or the inside to adjust, arrow keys move by 1 pixel (with shift: resize), enter or double-click = done, esc = cancel. dimming is off meanwhile so you can see dark parts |
 | **duplicate / delete / move up / move down / name / visible** | manage the layers. the top one wins where they overlap |
 | **color temperature** | warm tint, from default to 4500k. applies to the whole monitor |
@@ -41,7 +42,9 @@ settings of each layer:
 
 **example, a profile for one game:** restore your normal profile, press *add area*, draw a box around the minimap, press enter, type a name such as `GTA VI` in the profile box and press save. switch between the two from tray → monitor → profiles. run the game in *borderless* / *windowed* mode; overlays may not show over exclusive fullscreen.
 
-everything (current layouts + profiles) is saved in `%APPDATA%\dimmer\config.json`. a profile is not tied to a monitor, so you can restore it onto any of them. configs from older versions are converted automatically.
+everything (current layouts + profiles) is saved in `%APPDATA%\dimmer\config.json`. a profile is not tied to a monitor, so you can restore it onto any of them. configs from older versions are converted automatically. the file is written safely (a crash cannot leave it half-written); if it is ever damaged, dimmer loads the newest good backup and tells you.
+
+**only one copy runs.** starting dimmer closes any other copy, whatever its version or folder, and dimmer also closes an older copy that starts later (for example an old `dimmer.exe` in your startup folder) and shows a notice with its path. two copies used to dim twice and overwrite each other's profiles.
 
 to preview a layout without windows: `c++ -std=c++17 -O2 -Isrc scripts/preview.cpp -o build/preview && build/preview out.pgm 3440 1440 0.9 0.5 1.0 1.0 1.0 0.5 0.3`
 

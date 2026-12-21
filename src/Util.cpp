@@ -82,15 +82,25 @@ namespace dimmer {
     }
 
     bool stringToFile(const std::wstring& fn, const std::string& str) {
-        FILE* f = _wfopen(fn.c_str(), L"wb");
+        /* write a temp file next to it, then swap it in: a crash or a second
+        program writing at the same moment can never leave a half-written file. */
+        const std::wstring temp = fn + L".tmp";
+        FILE* f = _wfopen(temp.c_str(), L"wb");
 
         if (!f) {
             return false;
         }
 
-        size_t written = fwrite(str.c_str(), str.size(), 1, f);
-        fclose(f);
-        return (written == 1 || str.empty()); /* fwrite counts items, not bytes */
+        size_t written = str.empty() ? 1 : fwrite(str.c_str(), str.size(), 1, f); /* counts items, not bytes */
+        bool ok = (written == 1) && fflush(f) == 0;
+        ok = (fclose(f) == 0) && ok;
+        if (ok) {
+            ok = MoveFileEx(temp.c_str(), fn.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+        }
+        if (!ok) {
+            DeleteFile(temp.c_str());
+        }
+        return ok;
     }
 
     std::wstring getDataDirectory() {

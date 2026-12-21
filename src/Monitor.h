@@ -37,6 +37,7 @@
 #include <Windows.h>
 #include <vector>
 #include <string>
+#include <map>
 
 namespace dimmer {
     struct Monitor {
@@ -127,7 +128,20 @@ namespace dimmer {
     overwrites; a different profile with the same name is added as "name (2)".
     importProfiles returns the names it added (empty = not a valid file). */
     extern bool exportProfile(const std::wstring& name, const std::wstring& filename);
+    extern bool exportProfiles(const std::vector<std::wstring>& names, const std::wstring& filename);
     extern std::vector<std::wstring> importProfiles(const std::wstring& filename);
+
+    /* importing in two steps, so the caller can ask what to do about profiles
+    that already exist with different settings. a backup of config.json works too. */
+    extern bool readProfilesFile(const std::wstring& filename, std::map<std::wstring, Layout>& out);
+    extern std::vector<std::wstring> conflictingProfiles(const std::map<std::wstring, Layout>& incoming);
+    extern std::vector<std::wstring> addProfiles(const std::map<std::wstring, Layout>& incoming, bool replaceSameName);
+
+    /* %APPDATA%\dimmer\backups: a daily copy of config.json, plus a copy whenever
+    something other than this program changed it */
+    extern std::wstring getBackupDirectory();
+    /* non-empty once if config.json was damaged and a backup was loaded */
+    extern std::wstring takeConfigRecoveryMessage();
 
     extern bool isMonitorEnabled(Monitor& monitor);
     extern void setMonitorEnabled(Monitor& monitor, bool enabled);
