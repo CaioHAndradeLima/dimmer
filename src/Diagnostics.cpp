@@ -294,17 +294,48 @@ static DWORD WINAPI watchForHangs(void*) {
         then let it go before doing anything that could wait on it */
         CONTEXT context = {};
         context.ContextFlags = CONTEXT_FULL;
-        bool haveContext = false;
+        DWORD64 frames[40] = {};
+        int count = 0;
         if (SuspendThread(mainThread) != (DWORD) -1) {
-            haveContext = GetThreadContext(mainThread, &context) != 0;
+            if (GetThreadContext(mainThread, &context)) {
+#if defined(_M_X64) || defined(__x86_64__)
+                /* walk its stack with the unwind tables only: nothing here may
+                allocate memory, the paused thread could be holding the heap lock */
+                CONTEXT c = context;
+                while (count < 40 && c.Rip) {
+                    frames[count++] = c.Rip;
+                    DWORD64 imageBase = 0;
+                    PRUNTIME_FUNCTION function = RtlLookupFunctionEntry(c.Rip, &imageBase, nullptr);
+                    if (function) {
+                        void* handlerData = nullptr;
+                        DWORD64 establisher = 0;
+                        RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, c.Rip, function, &c, &handlerData, &establisher, nullptr);
+                    }
+                    else {
+                        /* a leaf function: the return address is on top of the stack.
+                        read it safely, a bad pointer must not crash the program */
+                        DWORD64 ret = 0;
+                        SIZE_T read = 0;
+                        if (!ReadProcessMemory(GetCurrentProcess(), (void*) c.Rsp, &ret, sizeof(ret), &read) || read != sizeof(ret)) {
+                            break;
+                        }
+                        c.Rip = ret;
+                        c.Rsp += 8;
+                    }
+                }
+#elif defined(_M_IX86) || defined(__i386__)
+                frames[count++] = context.Eip;
+#endif
+            }
             ResumeThread(mainThread);
         }
-        if (haveContext) {
-#if defined(_M_X64) || defined(__x86_64__)
-            writeLog(L"main thread is at " + describeAddress(context.Rip));
-#elif defined(_M_IX86) || defined(__i386__)
-            writeLog(L"main thread is at " + describeAddress(context.Eip));
-#endif
+        if (count > 0) {
+            initSymbols();
+            std::wstring text = L"main thread is at:";
+            for (int i = 0; i < count; i++) {
+                text += L"\r\n      #" + std::to_wstring(i) + L"  " + describeAddress(frames[i]);
+            }
+            writeLog(text);
         }
         writeLog(resourceSummary());
         writeDump(nullptr, L"hang");
@@ -364,7 +395,7 @@ static void writeRunFile() {
 
 /* what windows itself recorded about dimmer ending: "Application Error"
 (crashes, including ones a program can not catch) and "Application Hang" */
-static void logWindowsReports() {
+static void logWindowsReports(bool crashLogged) {
     EVT_HANDLE query = EvtQuery(nullptr, L"Application",
         L"*[System[Provider[@Name='Application Error' or @Name='Application Hang' or @Name='Windows Error Reporting']"
         L" and TimeCreated[timediff(@SystemTime) <= 1209600000]]]",
@@ -408,7 +439,7 @@ static void logWindowsReports() {
         }
     }
     EvtClose(query);
-    if (!found) {
+    if (!found && !crashLogged) {
         writeLog(L"  windows has no crash or hang report for dimmer.exe from the last 2 weeks "
             L"(so it was most likely closed or killed, not crashed)");
     }
@@ -427,11 +458,11 @@ void dimmer::beginRun(const std::vector<DWORD>& closedCopies) {
                 L", started " + field(previous, L"started") + L", last seen alive " + field(previous, L"alive") +
                 L" (checked every minute)" +
                 (field(previous, L"crashed") == L"1" ? L"; its crash report is above" : L"; it did not get to write a crash report"));
-            logWindowsReports();
+            logWindowsReports(field(previous, L"crashed") == L"1");
         }
     }
     writeRunFile();
-    writeLog(L"system: " + resourceSummary());
+    writeLog(L"resources at start: " + resourceSummary());
 }
 
 void dimmer::heartbeat() {

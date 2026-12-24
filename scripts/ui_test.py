@@ -699,7 +699,7 @@ def run_diagnostics():
     time.sleep(2)
     new = section(mark)
     print("      " + new.strip().replace("\n", "\n      "))
-    check("main thread is at" in new, "with where the program is stuck")
+    check("main thread is at" in new and "main.cpp" in new, "with where the program is stuck (its stack)")
     check(bool(wait(lambda: "responding again" in section(mark), 30)), "and when it recovers")
     p.kill(); p.wait()
 
