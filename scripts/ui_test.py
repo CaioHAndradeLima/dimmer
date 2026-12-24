@@ -630,9 +630,84 @@ def run_health():
         print("      log:\n        " + f.read().strip().replace("\n", "\n        "))
 
 
+def run_diagnostics():
+    print("--- crashes, hangs and unexpected ends are written to the log", flush=True)
+    appdata = tempfile.mkdtemp()
+    folder = os.path.join(appdata, "dimmer")
+    os.makedirs(folder)
+    log = os.path.join(folder, "dimmer.log")
+    env = dict(os.environ, APPDATA=appdata)
+
+    def text():
+        try:
+            with open(log, encoding="utf-8") as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def start(*args):
+        p = subprocess.Popen([EXE] + list(args), env=env)
+        wait(lambda: u.FindWindowW("DimmerTrayMenuClass", None))
+        time.sleep(2)
+        return p
+
+    def section(since):
+        return text()[since:]
+
+    # a normal end (windows shutting down) is not reported as a problem
+    p = start()
+    u.PostMessageW(u.FindWindowW("DimmerTrayMenuClass", None), 0x0016, 1, 0)  # WM_ENDSESSION
+    time.sleep(1)
+    p.kill(); p.wait()
+    mark = len(text())
+    p = start()
+    check("ENDED UNEXPECTEDLY" not in section(mark), "a normal end is not reported as unexpected")
+
+    # killed without warning
+    p.kill(); p.wait()
+    mark = len(text())
+    p = start()
+    new = section(mark)
+    check("THE PREVIOUS RUN ENDED UNEXPECTEDLY" in new and "last seen alive" in new, "a killed run is noticed at the next start")
+    check("windows recorded" in new or "windows has no crash" in new, "the windows event log is checked")
+    p.kill(); p.wait()
+
+    # a crash
+    mark = len(text())
+    p = subprocess.Popen([EXE, "--test-crash"], env=env)
+    try:
+        p.wait(30)
+    except subprocess.TimeoutExpired:
+        p.kill()
+    new = section(mark)
+    print("      " + new.strip().replace("\n", "\n      "))
+    check("CRASH: access violation" in new, "a crash is written to the log")
+    check("stack:" in new and "dimmer.exe+" in new, "with a stack trace")
+    check("main.cpp" in new or "wWinMain" in new or "lambda" in new, "the stack trace names the code (dimmer.pdb)")
+    check(any(n.startswith("crash-") and n.endswith(".dmp") for n in os.listdir(folder)), "a crash dump is saved")
+    mark = len(text())
+    p = start()
+    new = section(mark)
+    check("its crash report is above" in new, "the next start points to the crash report")
+    print("      " + new.strip().replace("\n", "\n      "))
+    p.kill(); p.wait()
+
+    # a hang
+    mark = len(text())
+    p = start("--test-hang")
+    check(bool(wait(lambda: "NOT RESPONDING" in section(mark), 60)), "a hang is written to the log")
+    time.sleep(2)
+    new = section(mark)
+    print("      " + new.strip().replace("\n", "\n      "))
+    check("main thread is at" in new, "with where the program is stuck")
+    check(bool(wait(lambda: "responding again" in section(mark), 30)), "and when it recovers")
+    p.kill(); p.wait()
+
+
 for mode in (False, True):
     run(mode)
 run_copies()
 run_health()
+run_diagnostics()
 print("\n%d failure(s)" % len(failures))
 sys.exit(1 if failures else 0)

@@ -34,6 +34,7 @@
 
 #include "Overlay.h"
 #include <cstring>
+#include <cstdlib>
 #include "Util.h"
 #include "Monitor.h"
 #include "VignetteMath.h"
@@ -100,6 +101,7 @@ Overlay::Overlay(HINSTANCE instance, Monitor monitor)
 , timerId(0)
 , hwnd(nullptr)
 , repairStreak(0)
+, gammaStreak(0)
 , raisedAbove(false)
 , lastRender({}) {
     registerClass(instance, &Overlay::windowProc);
@@ -336,8 +338,22 @@ void Overlay::repair() {
         if (dc) {
             static WORD now[3][256], want[3][256];
             wantedRamp(temperature, want);
-            if (GetDeviceGammaRamp(dc, now) && memcmp(now, want, sizeof(want)) != 0) {
-                writeLog(L"color temperature was reset by windows on " + monitor.getName() + L", set it again");
+            /* drivers round the ramp a little, so only a real difference counts */
+            bool differs = false;
+            if (GetDeviceGammaRamp(dc, now)) {
+                for (int c = 0; c < 3 && !differs; c++) {
+                    for (int i = 0; i < 256 && !differs; i++) {
+                        differs = std::abs((int) now[c][i] - (int) want[c][i]) > 1024;
+                    }
+                }
+            }
+            if (!differs) {
+                this->gammaStreak = 0;
+            }
+            else if (++this->gammaStreak <= 3 || this->gammaStreak % 150 == 0) {
+                /* if windows keeps undoing it (hdr, night light), try only every 5 minutes */
+                writeLog(L"color temperature was reset by windows on " + monitor.getName() + L", set it again" +
+                    (this->gammaStreak > 3 ? L" (it keeps happening)" : L""));
                 SetDeviceGammaRamp(dc, want);
             }
             DeleteDC(dc);

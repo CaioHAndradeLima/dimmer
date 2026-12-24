@@ -1,5 +1,6 @@
 #include "SettingsWindow.h"
 #include "TrayMenu.h"
+#include "Diagnostics.h"
 #include "AreaPicker.h"
 #include "Overlay.h"
 #include "resource.h"
@@ -493,7 +494,19 @@ static void onImportProfile() {
     }
 }
 
+static LRESULT handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
 static LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    LRESULT result = 0;
+    bool handled = false;
+    guarded(L"the layout & profiles window", [&]() {
+        result = handleMessage(hwnd, msg, wParam, lParam);
+        handled = true;
+    });
+    return handled ? result : DefWindowProc(hwnd, msg, wParam, lParam);
+}
+
+static LRESULT handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_HSCROLL: {
             HWND source = (HWND) lParam;

@@ -75,6 +75,7 @@ namespace dimmer {
             UINT_PTR timerId;
             HWND hwnd;
             int repairStreak;
+            int gammaStreak;
             bool raisedAbove; /* only log the first time in a row */
 
             /* what was last drawn, so we only redraw when something changed */

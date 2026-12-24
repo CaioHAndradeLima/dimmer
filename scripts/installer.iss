@@ -1,5 +1,5 @@
 ; Inno Setup script: builds dimmer-setup.exe. Run by CI (.github/workflows/build.yml):
-;   iscc /DAppVersion=0.7 /DExe=<path to dimmer.exe> /O<output dir> scripts\installer.iss
+;   iscc /DAppVersion=0.8 /DExe=<path to dimmer.exe> /DPdb=<path to dimmer.pdb> /O<output dir> scripts\installer.iss
 ; Installs for the current user only, so it needs no administrator rights.
 
 [Setup]
@@ -11,6 +11,9 @@ AppPublisher=CaioHAndradeLima
 AppPublisherURL=https://github.com/CaioHAndradeLima/dimmer
 DefaultDirName={localappdata}\Programs\dimmer
 PrivilegesRequired=lowest
+; 64-bit build
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=yes
 DisableDirPage=yes
 DisableReadyPage=yes
@@ -25,6 +28,8 @@ Name: startup; Description: "Start dimmer when I sign in to Windows"; Flags: unc
 
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; DestName: "dimmer.exe"; Flags: ignoreversion
+; debug symbols: lets a crash log name the function that failed
+Source: "{#Pdb}"; DestDir: "{app}"; DestName: "dimmer.pdb"; Flags: ignoreversion
 Source: "..\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

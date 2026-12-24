@@ -18,10 +18,10 @@ echo '1 24 "dimmer.manifest"' >> build/dimmer.rc
 
 "$CXX" -std=c++17 -O2 -Wall -Wno-deprecated-declarations -municode -mwindows \
     -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_CRT_SECURE_NO_WARNINGS \
-    src/main.cpp src/Monitor.cpp src/Overlay.cpp src/TrayMenu.cpp src/SettingsWindow.cpp src/AreaPicker.cpp src/Util.cpp \
+    src/main.cpp src/Monitor.cpp src/Overlay.cpp src/TrayMenu.cpp src/SettingsWindow.cpp src/AreaPicker.cpp src/Diagnostics.cpp src/Util.cpp \
     build/dimmer.res.o \
     -s -static -static-libgcc -static-libstdc++ \
-    -lcomctl32 -lgdi32 -luser32 -lshell32 -lcomdlg32 \
+    -lcomctl32 -lgdi32 -luser32 -lshell32 -lcomdlg32 -ldbghelp -lpsapi -lwevtapi \
     -o build/dimmer.exe
 
 echo "built: build/dimmer.exe"

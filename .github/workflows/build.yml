@@ -17,8 +17,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: microsoft/setup-msbuild@v2
-      - name: Build (Release|Win32)
-        run: msbuild src\dimmer.sln /p:Configuration=Release /p:Platform=x86 /m
+      - name: Build (Release|x64)
+        run: msbuild src\dimmer.sln /p:Configuration=Release /p:Platform=x64 /m
       - name: Build installer
         run: |
           $version = [regex]::Match((Get-Content src\TrayMenu.cpp -Raw), 'version\[\] = L"v([\d.]+)"').Groups[1].Value
@@ -28,9 +28,9 @@ jobs:
           }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          & $iscc "/DAppVersion=$version" "/DExe=$PWD\src\Release\dimmer.exe" "/O$PWD\dist" scripts\installer.iss
+          & $iscc "/DAppVersion=$version" "/DExe=$PWD\src\Release\dimmer.exe" "/DPdb=$PWD\src\Release\dimmer.pdb" "/O$PWD\dist" scripts\installer.iss
           if ($LASTEXITCODE) { throw 'installer build failed' }
-          Compress-Archive src\Release\dimmer.exe, LICENSE.txt dist\dimmer-portable.zip
+          Compress-Archive src\Release\dimmer.exe, src\Release\dimmer.pdb, LICENSE.txt dist\dimmer-portable.zip
       - uses: actions/upload-artifact@v4
         with:
           name: dimmer

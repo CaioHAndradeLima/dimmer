@@ -35,6 +35,7 @@
 #include "TrayMenu.h"
 #include "Overlay.h"
 #include "Util.h"
+#include "Diagnostics.h"
 #include "Monitor.h"
 #include "SettingsWindow.h"
 #include "resource.h"
@@ -53,6 +54,7 @@ using namespace dimmer;
 #define MENU_ID_EXIT 500
 #define MENU_ID_POLL 501
 #define MENU_ID_ENABLED 502
+#define MENU_ID_LOGS 503
 #define MENU_ID_MONITOR_BASE 1000
 #define MENU_ID_MONITOR_USER 100
 #define MENU_ID_MONITOR_COLOR 1
@@ -168,6 +170,7 @@ static HMENU createMenu(HWND hwnd) {
     AppendMenu(menu, isDimmerEnabled() ? MF_CHECKED : MF_UNCHECKED, MENU_ID_ENABLED, L"enabled");
     AppendMenu(menu, poll ? MF_CHECKED : MF_UNCHECKED, MENU_ID_POLL, L"dim popups");
     AppendMenu(menu, MF_SEPARATOR, 0, L"-");
+    AppendMenu(menu, 0, MENU_ID_LOGS, L"open log folder");
     AppendMenu(menu, 0, MENU_ID_EXIT, L"exit");
     return menu;
 }
@@ -279,7 +282,27 @@ void TrayMenu::setPopupMenuChangedCallback(PopupMenuChanged callback) {
 }
 
 LRESULT CALLBACK TrayMenu::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    LRESULT result = 0;
+    bool handled = false;
+    guarded(L"the tray icon", [&]() {
+        result = handleMessage(hwnd, msg, wParam, lParam);
+        handled = true;
+    });
+    return handled ? result : DefWindowProc(hwnd, msg, wParam, lParam);
+}
+
+LRESULT TrayMenu::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+        case WM_ENDSESSION: {
+            if (wParam) {
+                /* windows is shutting down or signing out and will end us without
+                another message: this is a normal end */
+                saveConfig();
+                endRun(L"windows is shutting down or signing out");
+            }
+            return 0;
+        }
+
         case WM_KEYDOWN: {
             auto instance = hwndToInstance.find(hwnd)->second;
             if ((instance->middleFlags & MiddleDown) != 0) {
@@ -354,6 +377,9 @@ LRESULT CALLBACK TrayMenu::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 if (id == MENU_ID_EXIT) {
                     PostQuitMessage(0);
                     return 1;
+                }
+                else if (id == MENU_ID_LOGS) {
+                    ShellExecute(nullptr, L"open", getDataDirectory().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                 }
                 else if (id == MENU_ID_POLL) {
                     setPollingEnabled(!isPollingEnabled());

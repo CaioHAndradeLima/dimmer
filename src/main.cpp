@@ -41,6 +41,7 @@
 #include <algorithm>
 #include <cwchar>
 
+#include "Diagnostics.h"
 #include "Monitor.h"
 #include "Overlay.h"
 #include "SettingsWindow.h"
@@ -202,7 +203,14 @@ static bool sameMonitors(const std::vector<dimmer::Monitor>& a, const std::vecto
 on, a game changing resolution, a graphics driver reset, explorer restarting.
 dimmer used to notice only some of these, and the screen went back to normal
 while it kept running. this check puts everything back within two seconds. */
+static void checkHealth();
+
 static void CALLBACK healthCheck(HWND, UINT, UINT_PTR, DWORD) {
+    dimmer::heartbeat();
+    dimmer::guarded(L"the 2-second check", checkHealth);
+}
+
+static void checkHealth() {
     static int ticks = 0;
     ticks++;
 
@@ -229,17 +237,9 @@ static void CALLBACK healthCheck(HWND, UINT, UINT_PTR, DWORD) {
     }
 }
 
-static LONG WINAPI onCrash(EXCEPTION_POINTERS* info) {
-    wchar_t text[128] = {};
-    swprintf(text, 128, L"CRASH: exception 0x%08lX at %p",
-        (unsigned long) info->ExceptionRecord->ExceptionCode, info->ExceptionRecord->ExceptionAddress);
-    dimmer::writeLog(text);
-    return EXCEPTION_CONTINUE_SEARCH;
-}
-
 int CALLBACK wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR args, int showType) {
     appInstance = instance;
-    SetUnhandledExceptionFilter(onCrash);
+    dimmer::installCrashHandlers();
 
     /* the newest start wins: it closes every other copy, whatever its version or
     folder, so an update always takes over. the startup mutex makes two copies
@@ -258,6 +258,15 @@ int CALLBACK wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR args, int showT
         dimmer::writeLog(std::wstring(L"started dimmer ") + dimmer::getVersion() + L" from " + path);
         for (auto& c : closed) dimmer::writeLog(L"closed another copy of dimmer: " + c.path);
         for (auto& c : failed) dimmer::writeLog(L"could not close another copy of dimmer: " + c.path);
+        std::vector<DWORD> closedIds;
+        for (auto& c : closed) closedIds.push_back(c.pid);
+        dimmer::beginRun(closedIds);
+        std::wstring screens = L"screens:";
+        for (auto& m : dimmer::queryMonitors()) {
+            const RECT& r = m.info.rcMonitor;
+            screens += L" " + m.getName() + L" " + std::to_wstring(r.right - r.left) + L"x" + std::to_wstring(r.bottom - r.top);
+        }
+        dimmer::writeLog(screens);
     }
 
     /* v0.7 copies quit when this one exists */
@@ -268,7 +277,7 @@ int CALLBACK wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR args, int showT
     dimmer::loadConfig();
 
     dimmer::TrayMenu trayMenu(instance, [instance]() {
-        updateOverlays(instance);
+        dimmer::guarded(L"updating the dimming", [instance]() { updateOverlays(instance); });
     });
     tray = &trayMenu;
 
@@ -283,6 +292,20 @@ int CALLBACK wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR args, int showT
         trayMenu.showMessage(L"dimmer settings restored from a backup", recovery);
     }
     SetTimer(nullptr, 0, 2000, healthCheck);
+
+    /* used by the automated tests, to check that crashes and hangs get reported */
+    if (args && wcsstr(args, L"--test-crash")) {
+        SetTimer(nullptr, 0, 3000, [](HWND, UINT, UINT_PTR, DWORD) {
+            volatile int* nothing = nullptr;
+            *nothing = 1;
+        });
+    }
+    if (args && wcsstr(args, L"--test-hang")) {
+        SetTimer(nullptr, 0, 3000, [](HWND, UINT, UINT_PTR id, DWORD) {
+            KillTimer(nullptr, id);
+            Sleep(45000);
+        });
+    }
 
     trayMenu.setPopupMenuChangedCallback([](bool visible) {
         for (auto overlay : overlays) {
@@ -304,7 +327,7 @@ int CALLBACK wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR args, int showT
     }
 
     dimmer::saveConfig();
-    dimmer::writeLog(L"exited (chosen from the tray menu)");
+    dimmer::endRun(L"exit chosen from the tray menu");
 
     monitors.clear();
     overlays.clear();

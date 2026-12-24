@@ -73,6 +73,8 @@ namespace dimmer {
 
             static LRESULT CALLBACK windowProc(
                 HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+            static LRESULT handleMessage(
+                HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
             HWND hwnd;
             int middleFlags;
